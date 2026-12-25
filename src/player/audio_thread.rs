@@ -123,8 +123,13 @@ impl AudioLoop {
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             let keep_going = match msg {
-                Msg::Flush { generation, target } => {
-                    self.decoder.flush();
+                Msg::Flush { generation, target, audio } => {
+                    if let Some(decoder) = audio {
+                        self.decoder = decoder;
+                        self.resampler = None;
+                    } else {
+                        self.decoder.flush();
+                    }
                     if let Some(r) = &mut self.resampler {
                         r.reset();
                     }
@@ -136,7 +141,10 @@ impl AudioLoop {
                     self.last_pts = None;
                     self.errors = 0;
                     // Everything pushed so far predates the seek.
-                    self.out.discard_until.store(self.pushed, Ordering::SeqCst);
+                    let _guard = shared.seek_lock.lock().unwrap();
+                    if generation == shared.generation.load(Ordering::SeqCst) {
+                        self.out.discard_until.store(self.pushed, Ordering::SeqCst);
+                    }
                     true
                 }
                 Msg::Packet(p) => {

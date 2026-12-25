@@ -35,7 +35,7 @@ const MAX_DECODE_ERRORS: u32 = 3;
 pub(super) enum Msg {
     Packet(Packet),
     /// A seek happened: drop decoder state; frames before `target` are decoded but not shown.
-    Flush { generation: u64, target: Duration },
+    Flush { generation: u64, target: Duration, audio: Option<Box<dyn AudioDecoder>> },
     Eof { generation: u64 },
     /// The stream's format changes from the next packet on (an HLS variant switch): reopen the
     /// decoder for it.
@@ -165,7 +165,7 @@ fn demux_loop(
     shared: &Shared,
     mut demuxer: Box<dyn Demuxer>,
     mut routes: Vec<Route>,
-    seek_preroll: Duration,
+    mut seek_preroll: Duration,
     commands: Receiver<Command>,
 ) {
     let mut generation = 0;
@@ -187,17 +187,26 @@ fn demux_loop(
                 Err(TryRecvError::Disconnected) => return,
             }
         };
-        if let Some(Command::Seek { target, generation: g }) = command {
+        if let Some(Command::Seek { target, generation: g, mut audio }) = command {
             generation = g;
             eof = false;
+            if let Some(change) = &audio {
+                // spawn installs the audio route last, also for audio-only media.
+                let Some(route) = routes.last_mut() else { return };
+                route.stream = change.stream;
+                seek_preroll = change.preroll;
+            }
             // Audio-only: start early enough for the codec's pre-roll; samples before the target
             // are decoded and dropped.
             if let Err(e) = demuxer.seek(target.saturating_sub(seek_preroll)) {
                 shared.fail(e);
                 return;
             }
-            if !broadcast(shared, &mut routes, &commands, |_| Msg::Flush { generation, target }) {
-                return;
+            for route in &mut routes {
+                let decoder = audio.take_if(|change| route.stream == change.stream).map(|change| change.decoder);
+                if !send_to(shared, route, &commands, Msg::Flush { generation, target, audio: decoder }) {
+                    return;
+                }
             }
             continue;
         }
@@ -287,7 +296,9 @@ fn send_waiting(shared: &Shared, tx: &Sender<Msg>, commands: &Receiver<Command>,
                 // With video, only the video queue is bounded: this is video back-pressure,
                 // which the audio thread watches for (see `AudioLoop::fill_gap`).
                 shared.demux_blocked.store(true, Ordering::SeqCst);
-                if !commands.is_empty() {
+                // A later seek supersedes the position, but must keep the decoder for
+                // the new route even if the bounded audio-only channel was full.
+                if !commands.is_empty() && !matches!(m, Msg::Flush { audio: Some(_), .. }) {
                     return SendOutcome::Superseded;
                 }
                 msg = m;
@@ -359,7 +370,7 @@ impl DecodeLoop {
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             let keep_going = match msg {
-                Msg::Flush { generation, target } => {
+                Msg::Flush { generation, target, .. } => {
                     self.decoder.flush();
                     self.generation = generation;
                     self.target = Some(target);

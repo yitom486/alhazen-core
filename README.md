@@ -127,10 +127,18 @@ fn main() -> alhazen_core::Result<()> {
 | Control | Query |
 |---|---|
 | `play()`, `pause()` | `state()` |
+| `set_audio_track(id)` | `streams()`, `selected_audio_track()` |
 | `seek(Duration)` | `position()`, `duration()`, `is_seekable()` |
 | `set_volume(0.0..=1.0)`, `set_muted(bool)` | `volume()`, `is_muted()` |
 | `set_max_output_size(Option<(w, h)>)` | `has_video()`, `has_audio()`, `video_size()` |
 | | `current_frame()`, `events()`, `stats()`, `metadata()` |
+
+For embedded audio, filter `player.streams()` by `StreamKind::Audio` and pass the
+selected stream's `id` to `set_audio_track`. A switch needs a seekable source and
+active audio. It prepares the decoder on the calling thread, then resynchronizes
+at the current position while preserving pause and playback speed. An unknown ID
+or a decoder that cannot open leaves the previous selection intact. HLS uses
+`set_audio_rendition` separately.
 
 ## Integrating with a UI toolkit
 

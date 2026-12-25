@@ -159,8 +159,14 @@ pub fn shared_thread_pool() -> Arc<rayon::ThreadPool> {
 /// How long `Drop` waits for pipeline threads before detaching ones blocked in I/O.
 const DROP_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 
+pub(crate) struct AudioSwitch {
+    stream: u32,
+    preroll: Duration,
+    decoder: Box<dyn crate::decode::AudioDecoder>,
+}
+
 pub(crate) enum Command {
-    Seek { target: Duration, generation: u64 },
+    Seek { target: Duration, generation: u64, audio: Option<AudioSwitch> },
 }
 
 /// State shared between the `Player` handle and its threads.
@@ -332,7 +338,9 @@ impl Shared {
     /// Returns `true` the first time for that generation.
     pub fn frame_ready(&self, generation: u64) -> bool {
         let _guard = self.seek_lock.lock().unwrap();
-        if self.ready_generation.swap(generation, Ordering::SeqCst) == generation {
+        if self.generation.load(Ordering::SeqCst) != generation
+            || self.ready_generation.swap(generation, Ordering::SeqCst) == generation
+        {
             return false;
         }
         if self.wants_play.load(Ordering::SeqCst) {
@@ -358,21 +366,21 @@ impl Shared {
 
     /// Frame-accurate seek; see `Player::seek`.
     pub fn seek(&self, to: Duration) {
-        self.seek_where(|_| Some(to));
+        self.seek_where(|_| Some(to), None);
     }
 
     /// Seeks to the current playback position, unless a seek has happened since `generation`
     /// (the decoder fallback's resync must never undo a newer user seek). Returns whether it did.
     pub fn seek_to_now_if_current(&self, generation: u64) -> bool {
-        self.seek_where(|s| (s.generation.load(Ordering::SeqCst) == generation).then(|| s.clock.now()))
+        self.seek_where(|s| (s.generation.load(Ordering::SeqCst) == generation).then(|| s.clock.now()), None)
     }
 
     /// Seeks to `target(self)`, decided under `seek_lock`; `None` means no seek.
-    fn seek_where(&self, target: impl FnOnce(&Self) -> Option<Duration>) -> bool {
+    fn seek_where(&self, target: impl FnOnce(&Self) -> Option<Duration>, audio: Option<AudioSwitch>) -> bool {
         if self.state().is_error() || !self.seekable {
             return false;
         }
-        let guard = self.seek_lock.lock().unwrap();
+        let _guard = self.seek_lock.lock().unwrap();
         let Some(to) = target(self) else { return false };
         let to = self.duration.map_or(to, |d| to.min(d));
         let generation = self.generation.fetch_add(1, Ordering::SeqCst) + 1;
@@ -386,13 +394,13 @@ impl Shared {
         }
         self.clock.pause();
         self.clock.set(to);
-        drop(guard);
         if self.wants_play.load(Ordering::SeqCst) {
             self.set_state(PlayerState::Buffering);
         } else {
             self.set_state(PlayerState::Paused);
         }
-        let _ = self.commands.send(Command::Seek { target: to, generation });
+        // Enqueue under seek_lock so a concurrent seek cannot overtake a track change.
+        let _ = self.commands.send(Command::Seek { target: to, generation, audio });
         true
     }
 
@@ -410,6 +418,9 @@ pub struct Player {
     threads: Vec<JoinHandle<()>>,
     video_size: (u32, u32),
     seekable: bool,
+    streams: Vec<StreamInfo>,
+    selected_audio: Mutex<Option<u32>>,
+    reopen: pipeline::Reopen,
     /// Keeps the audio device stream alive; dropped after the threads.
     _audio_guard: Option<Box<dyn Send + Sync>>,
     /// Tags and cover art read when the media was opened.
@@ -551,6 +562,7 @@ impl Player {
             threads: config.decoder_threads,
             order: config.backend_order.clone(),
         };
+        let selected_audio = Mutex::new(audio.as_ref().map(|(info, _, _)| info.id));
         let mut audio_guard = None;
         let audio_pipe = audio.map(|(info, decoder, out)| {
             audio_guard = out._guard;
@@ -584,6 +596,9 @@ impl Player {
             threads,
             video_size: video.as_ref().map(|v| (v.width, v.height)).unwrap_or_default(),
             seekable,
+            streams,
+            selected_audio,
+            reopen,
             _audio_guard: audio_guard,
             metadata,
             #[cfg(feature = "hls")]
@@ -795,6 +810,47 @@ impl Player {
     /// Whether sound is currently being played.
     pub fn has_audio(&self) -> bool {
         self.shared.audio_active.load(Ordering::SeqCst)
+    }
+
+    /// Stream metadata in the order reported by the demuxer at open time.
+    pub fn streams(&self) -> &[StreamInfo] {
+        &self.streams
+    }
+
+    /// Container stream ID selected for audio, or None when audio is disabled.
+    pub fn selected_audio_track(&self) -> Option<u32> {
+        if self.has_audio() { *self.selected_audio.lock().unwrap() } else { None }
+    }
+
+    /// Select an embedded audio track by StreamInfo::id on seekable media with active audio.
+    /// Opens the replacement decoder on the caller's thread. Playback resumes at the
+    /// current position, or stays paused. HLS uses its separate rendition controls.
+    pub fn set_audio_track(&self, id: u32) -> Result<()> {
+        #[cfg(feature = "hls")]
+        if self.hls.is_some() {
+            return Err(Error::Unsupported("use HLS audio renditions"));
+        }
+        let mut selected = self.selected_audio.lock().unwrap();
+        if !self.has_audio() || !self.seekable || self.state().is_error() {
+            return Err(Error::Unsupported("audio switching requires seekable media and active audio"));
+        }
+        let mut matches = self.streams.iter().filter(|s| s.id == id);
+        let Some(info) = matches.next().filter(|s| s.kind == StreamKind::Audio) else {
+            return Err(Error::Unsupported("unknown audio track"));
+        };
+        if matches.next().is_some() {
+            return Err(Error::Unsupported("ambiguous audio track id"));
+        }
+        if *selected == Some(id) {
+            return Ok(());
+        }
+        let decoder = self.reopen.registry.open_audio_decoder(info, self.reopen.order.as_deref())?;
+        let change = AudioSwitch { stream: id, preroll: info.seek_preroll, decoder };
+        if !self.shared.seek_where(|s| self.has_audio().then(|| s.clock.now()), Some(change)) {
+            return Err(Error::Unsupported("audio switching unavailable"));
+        }
+        *selected = Some(id);
+        Ok(())
     }
 
     /// 0.0..=1.0 (clamped). Applied instantly.

@@ -1,0 +1,200 @@
+//! Headless multi-track tests. One channel per track, so the samples prove what was played.
+#![cfg(feature = "native")]
+
+use std::sync::Arc;
+use std::time::{Duration, Instant};
+
+use alhazen_core::audio::{AudioOutputConfig, NullOutput};
+use alhazen_core::demux::{Codec, Demuxer, Packet, PcmFormat, StreamInfo, StreamKind};
+use alhazen_core::{Player, PlayerConfig, PlayerState, Result};
+
+struct StereoTracks {
+    streams: Vec<StreamInfo>,
+    cursor: u64,
+}
+
+impl StereoTracks {
+    fn new() -> Self {
+        let pcm = |id, rate, default| {
+            let mut s = StreamInfo::new(
+                id,
+                StreamKind::Audio,
+                Codec::Pcm(PcmFormat::int(16, false, true)),
+            );
+            s.channels = 2;
+            s.sample_rate = rate;
+            s.duration = Some(Duration::from_secs(5));
+            s.default = default;
+            s
+        };
+        Self {
+            streams: vec![
+                pcm(42, 48_000, false),
+                StreamInfo::new(19, StreamKind::Subtitle, Codec::SubRip),
+                pcm(7, 24_000, true),
+                StreamInfo::new(90, StreamKind::Audio, Codec::Other("unsupported".into())),
+            ],
+            cursor: 0,
+        }
+    }
+}
+
+impl Demuxer for StereoTracks {
+    fn streams(&self) -> &[StreamInfo] {
+        &self.streams
+    }
+
+    fn next_packet(&mut self) -> Result<Option<Packet>> {
+        let ms = self.cursor / 2 * 10;
+        if ms >= 5000 {
+            return Ok(None);
+        }
+        let right = self.cursor % 2 == 1;
+        self.cursor += 1;
+        let (stream, data) = if right {
+            (7, [0, 0, 0, 32].repeat(240))
+        } else {
+            (42, [0, 32, 0, 0].repeat(480))
+        };
+        Ok(Some(Packet {
+            stream,
+            data,
+            pts: Duration::from_millis(ms),
+            duration: Some(Duration::from_millis(10)),
+            keyframe: true,
+            generation: 0,
+        }))
+    }
+
+    fn seek(&mut self, target: Duration) -> Result<Duration> {
+        self.cursor = (target.as_millis() as u64 / 10) * 2;
+        Ok(Duration::from_millis(self.cursor * 5))
+    }
+}
+
+fn open(seekable: bool) -> (Player, Arc<NullOutput>) {
+    let output = NullOutput::new(48_000, 2);
+    let config = PlayerConfig {
+        audio_output: AudioOutputConfig::Null(output.clone()),
+        packet_queue_len: 1,
+        ..Default::default()
+    };
+    let player =
+        Player::open_with_demuxer(Box::new(StereoTracks::new()), seekable, config).unwrap();
+    (player, output)
+}
+
+fn check_channel(output: &NullOutput, channel: usize) {
+    let start = Instant::now();
+    loop {
+        let samples = output.pull(480);
+        assert!(
+            samples
+                .as_chunks::<2>()
+                .0
+                .iter()
+                .all(|frame| frame[1 - channel].abs() < 0.0001),
+            "stale audio"
+        );
+        if samples
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|frame| frame[channel].abs() > 0.1)
+        {
+            return;
+        }
+        assert!(
+            start.elapsed() < Duration::from_secs(5),
+            "no audio on channel {channel}"
+        );
+        std::thread::sleep(Duration::from_millis(2));
+    }
+}
+
+#[test]
+fn selected_track_changes_the_pcm_without_restarting_the_clock() {
+    let (player, out) = open(true);
+    assert_eq!(player.selected_audio_track(), Some(7));
+    player.play();
+    check_channel(&out, 1);
+    player.pause();
+    player.seek(Duration::from_millis(1230));
+    player.set_audio_track(42).unwrap();
+    assert_eq!(player.state(), PlayerState::Paused);
+    assert_eq!(player.position(), Duration::from_millis(1230));
+    assert!(out.pull(480).iter().all(|s| *s == 0.0));
+    player.play();
+    check_channel(&out, 0);
+    let now = player.position();
+    player.set_audio_track(7).unwrap();
+    assert_eq!(player.position(), now);
+    check_channel(&out, 1);
+}
+
+#[test]
+fn invalid_tracks_and_unseekable_sources_keep_the_previous_audio() {
+    for seekable in [true, false] {
+        let (player, out) = open(seekable);
+        for id in [19, 90, 999] {
+            assert!(player.set_audio_track(id).is_err());
+        }
+        if !seekable {
+            assert!(player.set_audio_track(42).is_err());
+        }
+        assert_eq!(player.selected_audio_track(), Some(7));
+        player.play();
+        check_channel(&out, 1);
+    }
+}
+
+#[test]
+fn a_seek_after_rapid_switches_keeps_the_last_decoder() {
+    let (player, out) = open(true);
+    player.play();
+    check_channel(&out, 1);
+    for id in [42, 7, 42, 7, 42] {
+        player.set_audio_track(id).unwrap();
+    }
+    player.seek(Duration::from_millis(2020));
+    assert_eq!(player.selected_audio_track(), Some(42));
+    check_channel(&out, 0);
+    assert!(player.position() >= Duration::from_millis(2020));
+}
+
+#[test]
+fn reselecting_the_active_track_does_not_rebuffer() {
+    let (player, out) = open(true);
+    player.play();
+    check_channel(&out, 1);
+    let events = player.events();
+    let _ = events.try_iter().count();
+    let position = player.position();
+    player.set_audio_track(7).unwrap();
+    assert_eq!(player.position(), position);
+    assert_eq!(player.state(), PlayerState::Playing);
+    assert!(events.try_recv().is_err());
+    player.pause();
+    player.set_speed(1.5);
+    player.set_volume(0.25);
+    player.set_audio_track(42).unwrap();
+    assert_eq!(player.speed(), 1.5);
+    assert_eq!(player.volume(), 0.25);
+    assert_eq!(player.position(), position);
+}
+
+#[test]
+fn ambiguous_ids_are_rejected_before_replacing_the_decoder() {
+    let mut source = StereoTracks::new();
+    source.streams[1].id = 42;
+    let out = NullOutput::new(48_000, 2);
+    let config = PlayerConfig {
+        audio_output: AudioOutputConfig::Null(out.clone()),
+        ..Default::default()
+    };
+    let player = Player::open_with_demuxer(Box::new(source), true, config).unwrap();
+    assert!(player.set_audio_track(42).is_err());
+    assert_eq!(player.selected_audio_track(), Some(7));
+    player.play();
+    check_channel(&out, 1);
+}
