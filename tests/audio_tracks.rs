@@ -6,10 +6,12 @@ use std::time::{Duration, Instant};
 
 use alhazen_core::audio::{AudioOutputConfig, NullOutput};
 use alhazen_core::demux::{Codec, Demuxer, Packet, PcmFormat, StreamInfo, StreamKind};
+use alhazen_core::subtitle::{SubtitleCodec, SubtitleTrackInfo};
 use alhazen_core::{Player, PlayerConfig, PlayerState, Result};
 
 struct StereoTracks {
     streams: Vec<StreamInfo>,
+    subtitle: SubtitleTrackInfo,
     cursor: u64,
 }
 
@@ -30,10 +32,11 @@ impl StereoTracks {
         Self {
             streams: vec![
                 pcm(42, 48_000, false),
-                StreamInfo::new(19, StreamKind::Subtitle, Codec::SubRip),
+                StreamInfo::new(19, StreamKind::Other, Codec::Other("S_TEXT/UTF8".into())),
                 pcm(7, 24_000, true),
                 StreamInfo::new(90, StreamKind::Audio, Codec::Other("unsupported".into())),
             ],
+            subtitle: SubtitleTrackInfo::new(19, SubtitleCodec::SubRip),
             cursor: 0,
         }
     }
@@ -42,6 +45,10 @@ impl StereoTracks {
 impl Demuxer for StereoTracks {
     fn streams(&self) -> &[StreamInfo] {
         &self.streams
+    }
+
+    fn subtitle_tracks(&self) -> &[SubtitleTrackInfo] {
+        std::slice::from_ref(&self.subtitle)
     }
 
     fn next_packet(&mut self) -> Result<Option<Packet>> {
@@ -60,7 +67,6 @@ impl Demuxer for StereoTracks {
             stream,
             data,
             pts: Duration::from_millis(ms),
-            duration: Some(Duration::from_millis(10)),
             keyframe: true,
             generation: 0,
         }))
@@ -110,6 +116,29 @@ fn check_channel(output: &NullOutput, channel: usize) {
         );
         std::thread::sleep(Duration::from_millis(2));
     }
+}
+
+#[test]
+fn mixed_stream_indices_resolve_subtitles_without_consuming_audio() {
+    let mut source = StereoTracks::new();
+    assert!(
+        SubtitleTrackInfo::for_stream_index(&source, 0)
+            .unwrap()
+            .is_none()
+    );
+    let selected = SubtitleTrackInfo::for_stream_index(&source, 1)
+        .unwrap()
+        .unwrap();
+    assert_eq!(selected.id, 19);
+    assert!(selected.is_text());
+    assert!(
+        SubtitleTrackInfo::for_stream_index(&source, 2)
+            .unwrap()
+            .is_none()
+    );
+    assert_eq!(source.next_packet().unwrap().unwrap().stream, 42);
+    let packet = source.next_packet_for(7).unwrap().unwrap().packet;
+    assert_eq!((packet.stream, packet.pts), (7, Duration::ZERO));
 }
 
 #[test]
