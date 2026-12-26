@@ -25,6 +25,8 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev pkg-config ffmpeg nasm
+      - name: Validate native AVC and HEVC without platform decoders
+        run: cargo test --locked --no-default-features --features native-h26x --lib --test native_h26x
       # ffmpeg for the ffmpeg-cli backend tests (they print a note and pass without it).
       - name: ffmpeg (macOS)
         if: runner.os == 'macOS'
@@ -81,8 +83,6 @@ jobs:
       # Reduced builds: HTTP only; headless without sound output or AAC.
       - run: cargo test --no-default-features --features http --locked
       - run: cargo test --no-default-features --features native,http --locked
-      - name: Validate native AVC and HEVC without platform decoders
-        run: cargo test --locked --no-default-features --features native-h26x --lib --test native_h26x
       # The default build must stay permissive: no MPL/GPL/LGPL dependency unless it is offered
       # under a permissive alternative ("X OR MIT").
       - name: Permissive licenses only by default
