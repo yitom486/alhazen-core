@@ -10,7 +10,7 @@ use super::size::{row_bytes, target_size};
 use super::sys::*;
 use super::export::Exporter;
 use super::kernel::{Converter, Source};
-use crate::color::{ColorInfo, StreamColor};
+use crate::color::{ColorInfo, Primaries, StreamColor, Transfer};
 use crate::decode::{ColorMatrix, DecodedFrame, PixelLayout, VideoDecoder, YuvFrame, chroma_size};
 use crate::scale::fit_within;
 use crate::demux::{Codec, Packet, StreamInfo};
@@ -28,14 +28,25 @@ struct Setup {
     display: Rect16,
     target: (u32, u32),
     surfaces: u32,
-    matrix: Option<ColorMatrix>,
-    full_range: bool,
+    color: ColorInfo,
 }
 
 impl Setup {
     fn display_size(&self) -> (u32, u32) {
         ((self.display.right - self.display.left) as u32, (self.display.bottom - self.display.top) as u32)
     }
+}
+
+/// Resolve colour once at sequence size. Scaling a picture must not change its matrix.
+fn picture_color(signal: VideoSignal, display_height: u32, matrix: Option<u8>, full_range: Option<bool>, stream: &StreamColor) -> ColorInfo {
+    let matrix = ColorMatrix::from_h273(signal.matrix_coefficients)
+        .or_else(|| matrix.and_then(ColorMatrix::from_h273))
+        .unwrap_or_else(|| ColorMatrix::guess_for_height(display_height));
+    let mut color = ColorInfo::sdr(matrix, signal.full_range() || full_range == Some(true));
+    color.primaries = Primaries::from_h273(signal.color_primaries).unwrap_or(color.primaries);
+    color.transfer = Transfer::from_h273(signal.transfer_characteristics).unwrap_or_default();
+    color.apply_stream(stream);
+    color
 }
 
 /// Pinned host memory the decoded pictures are copied into.
@@ -68,7 +79,7 @@ struct Inner {
     converter: Option<Converter>,
     /// The kernel failed: YUV for the CPU path from now on.
     gpu_failed: bool,
-    /// Primaries, transfer and HDR metadata the stream signals (for the kernel's tone mapping).
+    /// Primaries, transfer and HDR metadata the stream signals.
     stream_color: StreamColor,
     /// Pictures go to the app as DMA-BUF (`OutputPrefs::dmabuf`, where CUDA can export).
     exporter: Option<Exporter>,
@@ -362,10 +373,7 @@ impl Inner {
         let display_size = ((a.right - a.left) as u32, (a.bottom - a.top) as u32);
         let target = if self.gpu_active() { display_size } else { target_size(display_size, self.hint) };
         let surfaces = fmt.min_num_decode_surfaces as u32 + 3; // headroom so mapping never stalls decoding
-        let signal = fmt.video_signal_description;
-        let matrix = ColorMatrix::from_h273(signal.matrix_coefficients)
-            .or_else(|| self.stream_matrix.and_then(ColorMatrix::from_h273));
-        let full_range = signal.full_range() || self.stream_full_range == Some(true);
+        let color = picture_color(fmt.video_signal_description, display_size.1, self.stream_matrix, self.stream_full_range, &self.stream_color);
         if let Some(s) = self.setup
             && s.codec == fmt.codec
             && s.bit_depth == bit_depth
@@ -374,7 +382,7 @@ impl Inner {
             && surfaces <= s.surfaces
         {
             self.reconfigure(coded, display, target, s.surfaces)?;
-            self.setup = Some(Setup { display, target, matrix, full_range, ..s });
+            self.setup = Some(Setup { display, target, color, ..s });
             self.retarget = false;
             return Ok(s.surfaces as c_int);
         }
@@ -397,7 +405,7 @@ impl Inner {
         info.ulNumOutputSurfaces = 2;
         // SAFETY: valid create info; context current (inside a parse call).
         check(unsafe { (self.dev.api().cuvidCreateDecoder)(&mut self.decoder, &mut info) }, "create decoder")?;
-        self.setup = Some(Setup { codec: fmt.codec, bit_depth, max: coded, display, target, surfaces, matrix, full_range });
+        self.setup = Some(Setup { codec: fmt.codec, bit_depth, max: coded, display, target, surfaces, color });
         self.retarget = false;
         Ok(surfaces as c_int)
     }
@@ -437,9 +445,7 @@ impl Inner {
         )?;
         let pts = Duration::from_nanos(disp.timestamp.max(0) as u64);
         if let Some(exporter) = &mut self.exporter {
-            let mut color = ColorInfo::sdr(s.matrix.unwrap_or_else(|| ColorMatrix::guess_for_height(s.target.1)), s.full_range);
-            color.apply_stream(&self.stream_color);
-            let picture = exporter.export(self.dev, dptr, pitch as usize, s.target, s.bit_depth > 8, color, pts);
+            let picture = exporter.export(self.dev, dptr, pitch as usize, s.target, s.bit_depth > 8, s.color, pts);
             let prepared = match (picture, &self.importer) {
                 (Ok(Some(frame)), Some(importer)) => importer.prepare(frame).map(Some).ok_or(Error::Unsupported("DMA-BUF import")),
                 (picture, _) => picture,
@@ -491,13 +497,11 @@ impl Inner {
             self.converter = Some(Converter::load(self.dev.api())?);
         }
         let (w, h) = s.target;
-        let mut color = ColorInfo::sdr(s.matrix.unwrap_or_else(|| ColorMatrix::guess_for_height(h)), s.full_range);
-        color.apply_stream(&self.stream_color);
         let dst = self.hint.and_then(|hint| fit_within(w, h, hint)).unwrap_or((w, h));
         // The chroma plane starts after the (even) luma rows, as in `copy_out`.
         let source = Source { ptr: dptr, pitch, size: (w, h), chroma_offset: pitch * ((h as usize + 1) & !1), ten_bit: s.bit_depth > 8 };
-        let bgra = self.converter.as_mut().expect("loaded above").convert(&source, &color, dst)?;
-        Ok(DecodedFrame::Bgra { width: dst.0, height: dst.1, bgra, transfer: color.transfer, pts })
+        let bgra = self.converter.as_mut().expect("loaded above").convert(&source, &s.color, dst)?;
+        Ok(DecodedFrame::Bgra { width: dst.0, height: dst.1, bgra, transfer: s.color.transfer, pts })
     }
 
     /// Copies the mapped picture (NV12/P016, luma then interleaved chroma at `pitch`) into the
@@ -574,7 +578,6 @@ impl Inner {
                 *v = pair[2 * bps - 1];
             }
         }
-        let display_height = s.display_size().1;
         YuvFrame {
             width: w,
             height: h,
@@ -582,7 +585,7 @@ impl Inner {
             planes: crate::decode::YuvPlanes::U8([y, u, v]),
             strides: [w as usize, cw, cw],
             bit_depth: 8,
-            color: crate::color::ColorInfo::sdr(s.matrix.unwrap_or_else(|| ColorMatrix::guess_for_height(display_height)), s.full_range),
+            color: s.color,
             pts,
         }
     }
@@ -603,7 +606,6 @@ impl Inner {
                 *v = sample(&[pair[2], pair[3]]);
             }
         }
-        let display_height = s.display_size().1;
         YuvFrame {
             width: w,
             height: h,
@@ -611,7 +613,7 @@ impl Inner {
             planes: crate::decode::YuvPlanes::U16([y, u, v]),
             strides: [w as usize, cw, cw],
             bit_depth: s.bit_depth as u8,
-            color: crate::color::ColorInfo::sdr(s.matrix.unwrap_or_else(|| ColorMatrix::guess_for_height(display_height)), s.full_range),
+            color: s.color,
             pts,
         }
     }
@@ -653,4 +655,28 @@ unsafe extern "C" fn on_display(user: *mut c_void, disp: *mut CUVIDPARSERDISPINF
     }
     // SAFETY: called by the parser with our `Inner` and a valid display info.
     unsafe { callback(user, |i| i.on_display(&*disp).map(|()| 1)) }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn scaled_output_keeps_source_colour_and_in_band_hdr() {
+        let display = (1920, 1080);
+        let target = target_size(display, Some((960, 540)));
+        let stream = StreamColor::default();
+        let color = picture_color(VideoSignal::default(), display.1, None, None, &stream);
+        assert_eq!(color.matrix, ColorMatrix::Bt709);
+        assert_ne!(color.matrix, ColorMatrix::guess_for_height(target.1));
+
+        for (code, expected) in [(16, Transfer::Pq), (18, Transfer::Hlg)] {
+            let signal = VideoSignal { transfer_characteristics: code, color_primaries: 9, ..Default::default() };
+            let color = picture_color(signal, display.1, None, None, &stream);
+            assert_eq!(color.transfer, expected);
+            assert_eq!(color.primaries, Primaries::Bt2020);
+            let tagged = StreamColor { transfer: Some(Transfer::Sdr), ..stream };
+            assert_eq!(picture_color(signal, display.1, None, None, &tagged).transfer, Transfer::Sdr);
+        }
+    }
 }

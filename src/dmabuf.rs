@@ -154,6 +154,9 @@ impl fmt::Debug for DmaBufFrame {
     }
 }
 
+#[cfg(all(test, any(target_env = "gnu", target_env = "musl")))]
+mod udmabuf;
+
 #[cfg(test)]
 mod tests {
     use super::*;

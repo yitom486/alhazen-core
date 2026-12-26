@@ -166,8 +166,15 @@ preferred first; `Bgra` is always the fallback:
 | `Native` (Android 10+) | `VideoFrame::Native`, the decoder's own `AHardwareBuffer` | Zero-copy: `mediacodec::Presenter` shows it on a window, or import it into Vulkan or OpenGL ES |
 | `DmaBuf` (Linux) | `VideoFrame::DmaBuf`, the GPU's picture as DMA-BUF file descriptors (NV12, or P010 for 10-bit) with DRM modifier, planes and colour description | Zero-copy drawing (EGL, Vulkan, Wayland). VA-API (AMD, Intel) exports; NVDEC exports only where CUDA reports DMA-BUF support (`CU_DEVICE_ATTRIBUTE_DMA_BUF_SUPPORTED`, which an RTX 4060 on driver 620.85 doesn't); everywhere else the next format listed is used |
 
-A `DmaBuf` frame keeps its GPU picture from being decoded into again until it and its clones
-are dropped, so hold only the few frames you draw (the decoder keeps eight spares).
+A `DmaBuf` frame keeps its GPU picture from being reused until the last clone is dropped.
+Hold a clone until the GPU finishes reading it. Duplicating the file descriptor alone
+does not prevent reuse.
+
+If your renderer supports only some layouts or colour spaces, install a `DmaBufImporter`
+with `Registry::set_dmabuf_importer` and pass that registry in `PlayerConfig`. The importer
+runs on the decoder thread while the source picture is still available. Return `Some(resource)`
+to attach it to the frame for `frame.imported::<T>()`, or `None` to use the fallback format
+for this picture and subsequent pictures from that decoder.
 
 On Android, hand frames to the presenter a little early and the system shows each on time:
 
@@ -565,6 +572,9 @@ VP9_VECTORS_DIR=target/vp9-vectors cargo test --release --test vp9_conformance
 
 - Test fixtures and the ffmpeg commands that made them:
   [`tests/fixtures/README.md`](tests/fixtures/README.md).
+- On Linux with read/write access to `/dev/udmabuf`, run
+  `cargo test --no-default-features --lib dmabuf::udmabuf -- --ignored`
+  to check NV12 and P010 buffer lifetimes and readback without a GPU.
 - On Windows, `cargo run --release --example mf-check -- tests/fixtures` reports, per codec,
   which Media Foundation decoder ran (GPU or software) and whether it decoded correctly.
   `mf-check --native-type <file>` prints the media types Windows' own demuxer reports.
