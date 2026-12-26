@@ -673,6 +673,15 @@ impl DecodeLoop {
             // Decoders export only when `OutputPrefs::dmabuf` asks, which follows the app's formats.
             #[cfg(target_os = "linux")]
             DecodedFrame::DmaBuf(_) => return self.on_decode_error(shared, Error::Decode("a DMA-BUF picture the app didn't ask for".into())),
+            #[cfg(all(target_os = "linux", feature = "nvdec"))]
+            DecodedFrame::Native(n) => {
+                if !shared.frame_formats.contains(&FrameFormat::Native) {
+                    return self.on_decode_error(shared, Error::Decode("unexpected NVDEC native frame".into()));
+                }
+                *shared.hdr.lock().unwrap_or_else(|poisoned| poisoned.into_inner()) = n.color.transfer;
+                shared.set_conversion("gpu");
+                return self.queue(shared, VideoFrame::Native(n), start);
+            }
             DecodedFrame::Yuv(f) => f,
         };
         *shared.hdr.lock().unwrap() = f.color.transfer;

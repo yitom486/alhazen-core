@@ -22,6 +22,9 @@ pub enum VideoFrame {
     /// (`FrameFormat::Native`).
     #[cfg(all(target_os = "android", feature = "mediacodec"))]
     Native(crate::mediacodec::NativeFrame),
+    /// Linux: renderer-owned NVDEC picture, independent of DMA-BUF support.
+    #[cfg(all(target_os = "linux", feature = "nvdec"))]
+    Native(crate::nvdec::NativeFrame),
     /// Linux: the GPU's picture as DMA-BUF file descriptors, for drawing without a copy
     /// (`FrameFormat::DmaBuf`).
     #[cfg(target_os = "linux")]
@@ -33,7 +36,7 @@ impl VideoFrame {
         match self {
             VideoFrame::Bgra { pts, .. } => *pts,
             VideoFrame::Yuv(f) => f.pts,
-            #[cfg(any(all(target_os = "macos", feature = "videotoolbox"), all(target_os = "android", feature = "mediacodec")))]
+            #[cfg(any(all(target_os = "macos", feature = "videotoolbox"), all(target_os = "android", feature = "mediacodec"), all(target_os = "linux", feature = "nvdec")))]
             VideoFrame::Native(f) => f.pts,
             #[cfg(target_os = "linux")]
             VideoFrame::DmaBuf(f) => f.pts(),
@@ -43,7 +46,7 @@ impl VideoFrame {
         match self {
             VideoFrame::Bgra { width, height, .. } => (*width, *height),
             VideoFrame::Yuv(f) => (f.width, f.height),
-            #[cfg(any(all(target_os = "macos", feature = "videotoolbox"), all(target_os = "android", feature = "mediacodec")))]
+            #[cfg(any(all(target_os = "macos", feature = "videotoolbox"), all(target_os = "android", feature = "mediacodec"), all(target_os = "linux", feature = "nvdec")))]
             VideoFrame::Native(f) => (f.width, f.height),
             #[cfg(target_os = "linux")]
             VideoFrame::DmaBuf(f) => (f.width(), f.height()),
@@ -109,9 +112,11 @@ pub enum FrameFormat {
     Yuv,
     /// Planar YUV keeping 10-bit samples (16-bit planes) and HDR metadata.
     Yuv10,
-    /// The system decoder's own picture, for zero-copy drawing (`VideoFrame::Native`). macOS:
+    /// A native picture for GPU drawing (`VideoFrame::Native`). macOS:
     /// VideoToolbox's pixel buffer (SDR sources only). Android 10 and newer: MediaCodec's
     /// hardware buffer, HDR included; show it with `mediacodec::Presenter`.
+    /// Linux NVDEC uses a renderer-supplied transfer registered with `Registry::set_nvdec_output`.
+    /// It can involve a device-to-device copy.
     Native,
     /// Linux: GPU pictures shared with EGL, Vulkan or Wayland through DMA-BUF file descriptors
     /// (`VideoFrame::DmaBuf`). NV12 or P010 with colour metadata for the renderer to convert.

@@ -140,6 +140,9 @@ pub enum DecodedFrame {
     /// Android: MediaCodec's hardware buffer, kept for zero-copy drawing.
     #[cfg(all(target_os = "android", feature = "mediacodec"))]
     Native(crate::mediacodec::NativeFrame),
+    /// Linux: renderer-owned NVDEC picture, independent of DMA-BUF support.
+    #[cfg(all(target_os = "linux", feature = "nvdec"))]
+    Native(crate::nvdec::NativeFrame),
     /// Linux: the GPU's picture exported as DMA-BUF (only when `OutputPrefs::dmabuf` asks).
     #[cfg(target_os = "linux")]
     DmaBuf(crate::dmabuf::DmaBufFrame),
@@ -150,7 +153,7 @@ impl DecodedFrame {
         match self {
             DecodedFrame::Yuv(f) => f.pts,
             DecodedFrame::Bgra { pts, .. } => *pts,
-            #[cfg(any(all(target_os = "macos", feature = "videotoolbox"), all(target_os = "android", feature = "mediacodec")))]
+            #[cfg(any(all(target_os = "macos", feature = "videotoolbox"), all(target_os = "android", feature = "mediacodec"), all(target_os = "linux", feature = "nvdec")))]
             DecodedFrame::Native(f) => f.pts,
             #[cfg(target_os = "linux")]
             DecodedFrame::DmaBuf(f) => f.pts(),
@@ -165,6 +168,8 @@ impl From<YuvFrame> for DecodedFrame {
 }
 
 pub trait VideoDecoder: Send {
+    #[cfg(all(target_os = "linux", feature = "nvdec"))]
+    fn set_nvdec_output(&mut self, _output: crate::nvdec::NvdecOutput) {}
     /// Configure the renderer before decoding the first picture. Software decoders ignore this.
     #[cfg(target_os = "linux")]
     fn set_dmabuf_importer(&mut self, _importer: crate::dmabuf::DmaBufImporter) {}

@@ -32,9 +32,17 @@ pub struct Registry {
     backends: Vec<Arc<dyn Backend>>,
     #[cfg(target_os = "linux")]
     importer: Option<crate::dmabuf::DmaBufImporter>,
+    #[cfg(all(target_os = "linux", feature = "nvdec"))]
+    nvdec_output: Option<crate::nvdec::NvdecOutput>,
 }
 
 impl Registry {
+    /// Provide a native picture sink to NVDEC when the player requests native frames.
+    #[cfg(all(target_os = "linux", feature = "nvdec"))]
+    pub fn set_nvdec_output(&mut self, output: crate::nvdec::NvdecOutput) {
+        self.nvdec_output = Some(output);
+    }
+
     /// Use this renderer for DMA-BUF output, including decoders reopened after a stream change.
     #[cfg(target_os = "linux")]
     pub fn set_dmabuf_importer(&mut self, importer: crate::dmabuf::DmaBufImporter) {
@@ -45,6 +53,10 @@ impl Registry {
         #[cfg(target_os = "linux")]
         let decoder = {
             let mut decoder = decoder;
+            #[cfg(feature = "nvdec")]
+            if let Some(output) = &self.nvdec_output {
+                decoder.set_nvdec_output(output.clone());
+            }
             if let Some(importer) = &self.importer {
                 decoder.set_dmabuf_importer(importer.clone());
             }

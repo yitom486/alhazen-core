@@ -84,6 +84,8 @@ struct Inner {
     /// Pictures go to the app as DMA-BUF (`OutputPrefs::dmabuf`, where CUDA can export).
     exporter: Option<Exporter>,
     importer: Option<crate::dmabuf::DmaBufImporter>,
+    native: bool,
+    transfer: Option<super::output::Transfer>,
 }
 
 pub struct NvdecVideoDecoder {
@@ -139,6 +141,8 @@ impl NvdecVideoDecoder {
             stream_color: StreamColor::of(stream),
             exporter: (prefs.dmabuf && device::dmabuf()).then(Exporter::default),
             importer: None,
+            native: prefs.native,
+            transfer: None,
         }));
         Ok(Self {
             inner,
@@ -230,6 +234,11 @@ impl NvdecVideoDecoder {
 }
 
 impl VideoDecoder for NvdecVideoDecoder {
+    fn set_nvdec_output(&mut self, output: super::NvdecOutput) {
+        let inner = self.inner();
+        inner.transfer = inner.native.then(|| output.start());
+    }
+
     fn set_dmabuf_importer(&mut self, importer: crate::dmabuf::DmaBufImporter) {
         self.inner().importer = Some(importer);
     }
@@ -463,6 +472,24 @@ impl Inner {
                     log::warn!("NVDEC: DMA-BUF export failed ({e}); copying pictures out from now on");
                     self.exporter = None;
                 }
+            }
+        }
+        // A failed or unsupported export leaves the same source mapped for the
+        // renderer-owned path. Never pass an opaque GPU allocation as a DMA-BUF.
+        if let Some(transfer) = &mut self.transfer {
+            let picture = super::MappedPicture {
+                address: dptr,
+                pitch: pitch as usize,
+                size: s.target,
+                bit_depth: s.bit_depth,
+                color: s.color,
+                pts,
+            };
+            if let Some(frame) = transfer(&picture) {
+                // SAFETY: transfer finished reading the mapped surface before returning.
+                check(unsafe { (api.cuvidUnmapVideoFrame64)(decoder, dptr) }, "unmap native picture")?;
+                self.frames.push_back(DecodedFrame::Native(frame));
+                return Ok(());
             }
         }
         if self.gpu_active() {

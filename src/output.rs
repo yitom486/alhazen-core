@@ -7,7 +7,7 @@ use crate::frame::FrameFormat;
 pub struct OutputPrefs {
     /// The decoder may emit `DecodedFrame::Bgra`: converted (SDR, tone mapped) and scaled on the GPU.
     pub gpu_bgra: bool,
-    /// macOS and Android: the decoder may emit `DecodedFrame::Native` (macOS: for SDR sources).
+    /// Linux NVDEC, macOS and Android: the decoder may emit `DecodedFrame::Native` (macOS: for SDR sources).
     pub native: bool,
     /// Keep 10-bit samples (`YuvPlanes::U16`) instead of shifting them to 8 bits.
     pub ten_bit: bool,
@@ -19,7 +19,7 @@ impl OutputPrefs {
     pub fn for_stream(formats: &[FrameFormat], stream: &StreamInfo) -> OutputPrefs {
         OutputPrefs {
             gpu_bgra: !planes_first(formats),
-            native: cfg!(any(target_os = "macos", target_os = "android")) && formats.contains(&FrameFormat::Native),
+            native: cfg!(any(target_os = "macos", target_os = "android", all(target_os = "linux", feature = "nvdec"))) && formats.contains(&FrameFormat::Native),
             ten_bit: formats.contains(&FrameFormat::Yuv10) || hdr_source(stream),
             dmabuf: cfg!(target_os = "linux") && formats.contains(&FrameFormat::DmaBuf),
         }
@@ -65,10 +65,11 @@ mod tests {
     }
 
     #[test]
-    fn native_is_macos_only() {
+    fn native_requires_a_supported_platform_and_an_explicit_request() {
         let p = OutputPrefs::for_stream(&[FrameFormat::Native, FrameFormat::Bgra], &video());
-        assert_eq!(p.native, cfg!(any(target_os = "macos", target_os = "android")));
+        assert_eq!(p.native, cfg!(any(target_os = "macos", target_os = "android", all(target_os = "linux", feature = "nvdec"))));
         assert!(p.gpu_bgra);
+        assert!(!OutputPrefs::for_stream(&[FrameFormat::Yuv], &video()).native);
     }
 
     #[test]
