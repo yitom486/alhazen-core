@@ -11,7 +11,7 @@ pub struct OutputPrefs {
     pub native: bool,
     /// Keep 10-bit samples (`YuvPlanes::U16`) instead of shifting them to 8 bits.
     pub ten_bit: bool,
-    /// Linux: the decoder may emit `DecodedFrame::DmaBuf`, its pictures exported without a copy.
+    /// Linux: the decoder may emit `DecodedFrame::DmaBuf` without copying pixels to the CPU.
     pub dmabuf: bool,
 }
 

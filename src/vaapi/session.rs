@@ -34,6 +34,8 @@ struct Session {
 
 pub struct Gpu {
     pub display: Display,
+    pub(super) importer: Option<crate::dmabuf::DmaBufImporter>,
+    import_failed: bool,
     session: Option<Session>,
     /// Surfaces of earlier sessions that pictures still need (VP9 references across a size
     /// change), kept until `release` finds them unused.
@@ -83,7 +85,7 @@ impl Drop for Buffers<'_> {
 
 impl Gpu {
     pub fn open() -> Result<Gpu> {
-        Ok(Gpu { display: Display::open()?, session: None, retired: Vec::new(), leases: Vec::new(), spares: 0 })
+        Ok(Gpu { display: Display::open()?, session: None, retired: Vec::new(), leases: Vec::new(), spares: 0, importer: None, import_failed: false })
     }
 
     /// Whether this libva can export surfaces as DMA-BUF (`vaExportSurfaceHandle`, libva 2.1).
@@ -244,8 +246,16 @@ impl Gpu {
     /// A decoded surface's picture for the app: exported as DMA-BUF when `export` and the picture
     /// starts at the surface's corner, else copied off the GPU as I420 (`read`).
     pub fn output(&mut self, surface: VASurfaceID, crop: (u32, u32, u32, u32), color: ColorInfo, pts: Duration, ten_bit: bool, export: bool) -> Result<crate::decode::DecodedFrame> {
-        if export && crop.0 == 0 && crop.1 == 0 {
-            return self.export(surface, (crop.2, crop.3), color, pts).map(crate::decode::DecodedFrame::DmaBuf);
+        if export && !self.import_failed && crop.0 == 0 && crop.1 == 0 {
+            let picture = self.export(surface, (crop.2, crop.3), color, pts);
+            let Some(importer) = &self.importer else {
+                return picture.map(crate::decode::DecodedFrame::DmaBuf);
+            };
+            if let Some(frame) = picture.ok().and_then(|frame| importer.prepare(frame)) {
+                return Ok(crate::decode::DecodedFrame::DmaBuf(frame));
+            }
+            log::debug!("VA-API: cannot share picture with renderer, copying this and subsequent pictures");
+            self.import_failed = true;
         }
         self.read(surface, crop, color, pts, ten_bit).map(crate::decode::DecodedFrame::Yuv)
     }
@@ -282,7 +292,7 @@ impl Gpu {
         if planes.len() != 2 || planes.iter().any(|p| p.object >= fds.len()) {
             return Err(Error::Decode(format!("VA-API: export gave {} planes, not luma and chroma", planes.len())));
         }
-        let objects = fds.into_iter().zip(&d.objects).map(|(fd, o)| (fd, o.size, o.drm_format_modifier)).collect();
+        let objects = fds.into_iter().zip(&d.objects).map(|(fd, o)| (fd, o.size, o.drm_format_modifier, false)).collect();
         let lease = Arc::new(());
         self.leases.retain(|(_, l)| l.strong_count() > 0);
         self.leases.push((surface, Arc::downgrade(&lease)));

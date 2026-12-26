@@ -165,6 +165,9 @@ impl From<YuvFrame> for DecodedFrame {
 }
 
 pub trait VideoDecoder: Send {
+    /// Configure the renderer before decoding the first picture. Software decoders ignore this.
+    #[cfg(target_os = "linux")]
+    fn set_dmabuf_importer(&mut self, _importer: crate::dmabuf::DmaBufImporter) {}
     fn send_packet(&mut self, packet: &Packet) -> Result<()>;
     /// `Ok(None)` means the decoder needs more input.
     fn receive_frame(&mut self) -> Result<Option<DecodedFrame>>;

@@ -72,6 +72,7 @@ struct Inner {
     stream_color: StreamColor,
     /// Pictures go to the app as DMA-BUF (`OutputPrefs::dmabuf`, where CUDA can export).
     exporter: Option<Exporter>,
+    importer: Option<crate::dmabuf::DmaBufImporter>,
 }
 
 pub struct NvdecVideoDecoder {
@@ -126,6 +127,7 @@ impl NvdecVideoDecoder {
             gpu_failed: false,
             stream_color: StreamColor::of(stream),
             exporter: (prefs.dmabuf && device::dmabuf()).then(Exporter::default),
+            importer: None,
         }));
         Ok(Self {
             inner,
@@ -217,6 +219,10 @@ impl NvdecVideoDecoder {
 }
 
 impl VideoDecoder for NvdecVideoDecoder {
+    fn set_dmabuf_importer(&mut self, importer: crate::dmabuf::DmaBufImporter) {
+        self.inner().importer = Some(importer);
+    }
+
     fn send_packet(&mut self, packet: &Packet) -> Result<()> {
         if packet.data.is_empty() {
             return Ok(());
@@ -306,9 +312,6 @@ impl Drop for NvdecVideoDecoder {
             self.destroy_parser();
             let inner = self.inner();
             inner.converter = None; // frees its CUDA memory while the context is current
-            if let Some(exporter) = inner.exporter.as_mut() {
-                exporter.release(dev.api());
-            }
             inner.destroy_decoder();
             if !inner.host.ptr.is_null() {
                 // SAFETY: allocated by `cuMemAllocHost`, freed once.
@@ -433,20 +436,25 @@ impl Inner {
             "map frame",
         )?;
         let pts = Duration::from_nanos(disp.timestamp.max(0) as u64);
-        if self.exporter.is_some() {
+        if let Some(exporter) = &mut self.exporter {
             let mut color = ColorInfo::sdr(s.matrix.unwrap_or_else(|| ColorMatrix::guess_for_height(s.target.1)), s.full_range);
             color.apply_stream(&self.stream_color);
-            let exporter = self.exporter.as_mut().expect("checked above");
-            match exporter.export(api, dptr, pitch as usize, s.target, s.bit_depth > 8, color, pts) {
-                Ok(frame) => {
+            let picture = exporter.export(self.dev, dptr, pitch as usize, s.target, s.bit_depth > 8, color, pts);
+            let prepared = match (picture, &self.importer) {
+                (Ok(Some(frame)), Some(importer)) => importer.prepare(frame).map(Some).ok_or(Error::Unsupported("DMA-BUF import")),
+                (picture, _) => picture,
+            };
+            match prepared {
+                Ok(Some(frame)) => {
                     // SAFETY: unmaps the frame mapped above.
                     unsafe { (api.cuvidUnmapVideoFrame64)(decoder, dptr) };
                     self.frames.push_back(DecodedFrame::DmaBuf(frame));
                     return Ok(());
                 }
+                // A slow renderer may hold every buffer. Copy this frame and try again on the next.
+                Ok(None) => {}
                 Err(e) => {
                     log::warn!("NVDEC: DMA-BUF export failed ({e}); copying pictures out from now on");
-                    exporter.release(api);
                     self.exporter = None;
                 }
             }

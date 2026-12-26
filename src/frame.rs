@@ -113,10 +113,10 @@ pub enum FrameFormat {
     /// VideoToolbox's pixel buffer (SDR sources only). Android 10 and newer: MediaCodec's
     /// hardware buffer, HDR included; show it with `mediacodec::Presenter`.
     Native,
-    /// Linux: the GPU's picture as DMA-BUF file descriptors (`VideoFrame::DmaBuf`), for zero-copy
-    /// drawing through EGL, Vulkan or Wayland. NV12, or P010 for 10-bit sources, with the colour
-    /// description; the renderer converts. Offered by GPU decoders that can export their
-    /// pictures; the rest fall back to the next format listed.
+    /// Linux: GPU pictures shared with EGL, Vulkan or Wayland through DMA-BUF file descriptors
+    /// (`VideoFrame::DmaBuf`). NV12 or P010 with colour metadata for the renderer to convert.
+    /// NVDEC copies on the GPU, without a round trip through host memory. Be ready to draw the
+    /// fallback format even mid-stream when all export buffers are held by the renderer.
     DmaBuf,
 }
 

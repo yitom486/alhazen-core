@@ -227,6 +227,10 @@ impl Vp9Decoder {
 }
 
 impl VideoDecoder for Vp9Decoder {
+    fn set_dmabuf_importer(&mut self, importer: crate::dmabuf::DmaBufImporter) {
+        self.gpu.importer = Some(importer);
+    }
+
     fn send_packet(&mut self, packet: &Packet) -> Result<()> {
         let before = self.frames.len();
         for frame in vp9::frames(&packet.data) {

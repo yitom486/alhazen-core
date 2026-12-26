@@ -30,9 +30,29 @@ pub trait Backend: Send + Sync {
 #[derive(Clone, Default)]
 pub struct Registry {
     backends: Vec<Arc<dyn Backend>>,
+    #[cfg(target_os = "linux")]
+    importer: Option<crate::dmabuf::DmaBufImporter>,
 }
 
 impl Registry {
+    /// Use this renderer for DMA-BUF output, including decoders reopened after a stream change.
+    #[cfg(target_os = "linux")]
+    pub fn set_dmabuf_importer(&mut self, importer: crate::dmabuf::DmaBufImporter) {
+        self.importer = Some(importer);
+    }
+
+    fn prepare_video(&self, decoder: Box<dyn VideoDecoder>, stream: &StreamInfo) -> Box<dyn VideoDecoder> {
+        #[cfg(target_os = "linux")]
+        let decoder = {
+            let mut decoder = decoder;
+            if let Some(importer) = &self.importer {
+                decoder.set_dmabuf_importer(importer.clone());
+            }
+            decoder
+        };
+        Box::new(StreamColored { inner: decoder, color: crate::color::StreamColor::of(stream) })
+    }
+
     pub fn empty() -> Self {
         Self::default()
     }
@@ -186,7 +206,7 @@ impl Registry {
     pub fn open_video_decoder_from(&self, name: &str, stream: &StreamInfo, threads: usize, prefs: OutputPrefs) -> Result<Box<dyn VideoDecoder>> {
         let b = self.backends.iter().find(|b| b.name() == name).ok_or(Error::Unsupported("backend"))?;
         let d = b.open_video_decoder(stream, threads, prefs)?;
-        Ok(Box::new(StreamColored { inner: d, color: crate::color::StreamColor::of(stream) }))
+        Ok(self.prepare_video(d, stream))
     }
 
     /// Like `open_video_decoder`, skipping the backend named `except`; also returns the name of
@@ -204,10 +224,7 @@ impl Registry {
         for b in candidates.filter(|b| b.supports_video(stream)) {
             tried.push(b.name());
             match b.open_video_decoder(stream, threads, prefs) {
-                Ok(d) => {
-                    let color = crate::color::StreamColor::of(stream);
-                    return Ok((b.name(), Box::new(StreamColored { inner: d, color })));
-                }
+                Ok(d) => return Ok((b.name(), self.prepare_video(d, stream))),
                 Err(e) => log::warn!("backend {} failed to open {} decoder: {e}", b.name(), stream.codec),
             }
         }

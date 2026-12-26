@@ -345,6 +345,10 @@ fn iq_matrix(s: &h264::Scaling) -> VAIQMatrixBufferH264 {
 }
 
 impl VideoDecoder for H264Decoder {
+    fn set_dmabuf_importer(&mut self, importer: crate::dmabuf::DmaBufImporter) {
+        self.gpu.importer = Some(importer);
+    }
+
     fn send_packet(&mut self, packet: &Packet) -> Result<()> {
         if packet.data.is_empty() {
             return Ok(());

@@ -30,6 +30,10 @@ impl VaapiVideoDecoder {
 }
 
 impl VideoDecoder for VaapiVideoDecoder {
+    fn set_dmabuf_importer(&mut self, importer: crate::dmabuf::DmaBufImporter) {
+        self.inner.set_dmabuf_importer(importer);
+    }
+
     fn send_packet(&mut self, packet: &Packet) -> Result<()> {
         self.inner.send_packet(packet)
     }
