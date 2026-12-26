@@ -1,4 +1,11 @@
-//! The size NVDEC's hardware scaler should produce.
+//! NVDEC output dimensions and plane sizes.
+
+/// Active bytes per row for NV12 and P016. Even an unscaled odd-width
+/// display area needs both components of the final interleaved UV pair.
+#[cfg(any(test, all(target_os = "linux", feature = "nvdec")))]
+pub(super) fn row_bytes(width: usize, bytes_per_sample: usize) -> (usize, usize) {
+    (width * bytes_per_sample, width.next_multiple_of(2) * bytes_per_sample)
+}
 
 /// Output size for a `display`-sized picture shown in at most `max` (device pixels): fits within
 /// `max` keeping the aspect ratio, never larger than `display`, even, at least 2×2. A missing or
@@ -24,6 +31,14 @@ pub fn target_size(display: (u32, u32), max: Option<(u32, u32)>) -> (u32, u32) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn chroma_rows_always_end_with_a_complete_pair() {
+        assert_eq!(row_bytes(1, 1), (1, 2));
+        assert_eq!(row_bytes(49, 1), (49, 50));
+        assert_eq!(row_bytes(49, 2), (98, 100));
+        assert_eq!(row_bytes(1920, 2), (3840, 3840));
+    }
 
     #[test]
     fn fits_the_display_area_keeping_the_aspect_ratio() {

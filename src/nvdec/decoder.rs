@@ -6,7 +6,7 @@ use std::ffi::{c_int, c_ulong, c_void};
 use std::time::Duration;
 
 use super::device::{self, Device, check};
-use super::size::target_size;
+use super::size::{row_bytes, target_size};
 use super::sys::*;
 use super::export::Exporter;
 use super::kernel::{Converter, Source};
@@ -506,9 +506,12 @@ impl Inner {
         let api = self.dev.api();
         let bps = if s.bit_depth > 8 { 2 } else { 1 };
         let (w, h) = (s.target.0 as usize, s.target.1 as usize);
-        let row = w * bps;
+        let (y_row, uv_row) = row_bytes(w, bps);
+        if pitch < uv_row {
+            return Err(Error::Decode("NVDEC: source pitch too small for chroma".into()));
+        }
         let chroma_rows = h.div_ceil(2);
-        let need = row * (h + chroma_rows);
+        let need = y_row * h + uv_row * chroma_rows;
         if self.host.len < need {
             if !self.host.ptr.is_null() {
                 // SAFETY: allocated by `cuMemAllocHost`, freed once.
@@ -520,7 +523,7 @@ impl Inner {
             check(unsafe { (api.cuMemAllocHost)(&mut p, need) }, "allocate host buffer")?;
             self.host = Host { ptr: p as *mut u8, len: need };
         }
-        let copy = |src: CUdeviceptr, dst: *mut u8, rows: usize| -> Result<()> {
+        let copy = |src: CUdeviceptr, dst: *mut u8, row: usize, rows: usize| -> Result<()> {
             let mut m: CUDA_MEMCPY2D = zeroed();
             m.srcMemoryType = CU_MEMORYTYPE_DEVICE;
             m.srcDevice = src;
@@ -536,9 +539,18 @@ impl Inner {
         };
         // The chroma plane starts after the (even) target height's luma rows.
         let chroma_src = dptr + (pitch * ((h + 1) & !1)) as CUdeviceptr;
-        copy(dptr, self.host.ptr, h)?;
-        // SAFETY: `row * h` is within the `need`-byte buffer.
-        copy(chroma_src, unsafe { self.host.ptr.add(row * h) }, chroma_rows)
+        copy(dptr, self.host.ptr, y_row, h)?;
+        // SAFETY: `y_row * h` is within the `need`-byte buffer.
+        copy(chroma_src, unsafe { self.host.ptr.add(y_row * h) }, uv_row, chroma_rows)
+    }
+
+    fn packed_planes(&self, s: &Setup) -> (&[u8], &[u8]) {
+        let (w, h) = s.target;
+        let (y_row, uv_row) = row_bytes(w as usize, if s.bit_depth > 8 { 2 } else { 1 });
+        let y_len = y_row * h as usize;
+        let len = y_len + uv_row * h.div_ceil(2) as usize;
+        // SAFETY: called after `copy_out` filled both tightly packed planes for this setup.
+        unsafe { std::slice::from_raw_parts(self.host.ptr, len) }.split_at(y_len)
     }
 
     /// The pinned buffer as an I420 frame: 8-bit (P016: the high byte of each sample), or with
@@ -550,17 +562,14 @@ impl Inner {
         let bps = if s.bit_depth > 8 { 2 } else { 1 };
         let (w, h) = s.target;
         let (cw, ch) = chroma_size(PixelLayout::I420, w, h);
-        let row = w as usize * bps;
-        // SAFETY: `copy_out` filled `row * (h + ch)` bytes of the buffer.
-        let buf = unsafe { std::slice::from_raw_parts(self.host.ptr, row * (h + ch) as usize) };
-        let (luma, chroma) = buf.split_at(row * h as usize);
+        let (luma, chroma) = self.packed_planes(s);
         // P016 samples are little-endian 16-bit with the value in the high bits: keep the high byte.
         let y: Vec<u8> = if bps == 1 { luma.to_vec() } else { luma.as_chunks::<2>().0.iter().map(|c| c[1]).collect() };
         let cw = cw as usize;
         let (mut u, mut v) = (vec![0u8; cw * ch as usize], vec![0u8; cw * ch as usize]);
         // Chroma rows hold `cw` interleaved U,V pairs; filled row by row so the loop vectorizes.
-        for ((src, u), v) in chroma.chunks_exact(row).zip(u.chunks_exact_mut(cw)).zip(v.chunks_exact_mut(cw)) {
-            for ((pair, u), v) in src[..cw * 2 * bps].chunks_exact(2 * bps).zip(u).zip(v) {
+        for ((src, u), v) in chroma.chunks_exact(cw * 2 * bps).zip(u.chunks_exact_mut(cw)).zip(v.chunks_exact_mut(cw)) {
+            for ((pair, u), v) in src.chunks_exact(2 * bps).zip(u).zip(v) {
                 *u = pair[bps - 1];
                 *v = pair[2 * bps - 1];
             }
@@ -582,17 +591,14 @@ impl Inner {
     fn to_frame_16(&self, s: &Setup, pts: Duration) -> YuvFrame {
         let (w, h) = s.target;
         let (cw, ch) = chroma_size(PixelLayout::I420, w, h);
-        let row = w as usize * 2;
-        // SAFETY: `copy_out` filled `row * (h + ch)` bytes of the buffer.
-        let buf = unsafe { std::slice::from_raw_parts(self.host.ptr, row * (h + ch) as usize) };
-        let (luma, chroma) = buf.split_at(row * h as usize);
+        let (luma, chroma) = self.packed_planes(s);
         let shift = 16 - s.bit_depth;
         let sample = |c: &[u8; 2]| u16::from_le_bytes(*c) >> shift;
         let y: Vec<u16> = luma.as_chunks::<2>().0.iter().map(sample).collect();
         let cw = cw as usize;
         let (mut u, mut v) = (vec![0u16; cw * ch as usize], vec![0u16; cw * ch as usize]);
-        for ((src, u), v) in chroma.chunks_exact(row).zip(u.chunks_exact_mut(cw)).zip(v.chunks_exact_mut(cw)) {
-            for ((pair, u), v) in src[..cw * 4].as_chunks::<4>().0.iter().zip(u).zip(v) {
+        for ((src, u), v) in chroma.chunks_exact(cw * 4).zip(u.chunks_exact_mut(cw)).zip(v.chunks_exact_mut(cw)) {
+            for ((pair, u), v) in src.as_chunks::<4>().0.iter().zip(u).zip(v) {
                 *u = sample(&[pair[0], pair[1]]);
                 *v = sample(&[pair[2], pair[3]]);
             }

@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use super::device::{Device, check};
+use super::size::row_bytes;
 use super::sys::*;
 use crate::color::ColorInfo;
 use crate::dmabuf::{DmaBufFrame, DmaBufPlane, fourcc};
@@ -108,13 +109,17 @@ impl Exporter {
         let bps = if deep { 2 } else { 1 };
         let (w, h) = (size.0 as usize, size.1 as usize);
         let luma_rows = (h + 1) & !1;
-        let layout = ((w * bps).next_multiple_of(PITCH_ALIGN), luma_rows, deep);
+        let (y_row, uv_row) = row_bytes(w, bps);
+        if pitch < uv_row {
+            return Err(Error::Decode("NVDEC: source pitch too small for chroma".into()));
+        }
+        let layout = (uv_row.next_multiple_of(PITCH_ALIGN), luma_rows, deep);
         let Some(buffer) = acquire(&mut self.buffers, layout, || Buffer::allocate(dev, layout))? else {
             log::trace!("NVDEC: all {MAX_BUFFERS} DMA-BUF pictures held, copying this picture");
             return Ok(None);
         };
         let (out_pitch, rows, _) = layout;
-        let copy = |from: CUdeviceptr, to: CUdeviceptr, rows: usize| -> Result<()> {
+        let copy = |from: CUdeviceptr, to: CUdeviceptr, width: usize, rows: usize| -> Result<()> {
             // SAFETY: a C struct of numbers; zero is a valid value for all of it.
             let mut m: CUDA_MEMCPY2D = unsafe { std::mem::zeroed() };
             m.srcMemoryType = CU_MEMORYTYPE_DEVICE;
@@ -123,15 +128,15 @@ impl Exporter {
             m.dstMemoryType = CU_MEMORYTYPE_DEVICE;
             m.dstDevice = to;
             m.dstPitch = out_pitch;
-            m.WidthInBytes = w * bps;
+            m.WidthInBytes = width;
             m.Height = rows;
             // SAFETY: the source is the mapped picture (pitch × rows); the destination our buffer,
             // sized for `rows` rows of `out_pitch` at that offset.
             check(unsafe { (api.cuMemcpy2D)(&m) }, "copy picture for DMA-BUF")
         };
-        copy(src, buffer.memory.ptr, h)?;
+        copy(src, buffer.memory.ptr, y_row, h)?;
         let chroma = out_pitch * rows;
-        let copied = copy(src + (pitch * luma_rows) as CUdeviceptr, buffer.memory.ptr + chroma as CUdeviceptr, h.div_ceil(2));
+        let copied = copy(src + (pitch * luma_rows) as CUdeviceptr, buffer.memory.ptr + chroma as CUdeviceptr, uv_row, h.div_ceil(2));
         // Device-to-device copies may still be in flight. Finish the default stream
         // before unmapping the source or handing the fd to a non-CUDA consumer.
         // SAFETY: context current; null selects the stream used by cuMemcpy2D_v2.
