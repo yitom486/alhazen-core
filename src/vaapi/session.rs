@@ -7,8 +7,9 @@ use std::time::Duration;
 
 use super::display::Display;
 use super::sys::*;
-use crate::color::ColorInfo;
+use crate::color::{ColorInfo, StreamColor};
 use crate::decode::{PixelLayout, YuvFrame, YuvPlanes, chroma_size};
+use crate::demux::StreamInfo;
 use crate::{Error, Result};
 
 /// What a session is made for: profile, picture size, surface count, and whether its surfaces
@@ -35,20 +36,29 @@ struct Session {
 pub struct Gpu {
     pub display: Display,
     pub(super) importer: Option<crate::dmabuf::DmaBufImporter>,
-    import_failed: bool,
+    /// Stream tags for DMA-BUF output. None when disabled, unavailable or rejected.
+    export: Option<StreamColor>,
     session: Option<Session>,
     /// Surfaces of earlier sessions that pictures still need (VP9 references across a size
     /// change), kept until `release` finds them unused.
     retired: Vec<Pool>,
     /// Surfaces handed to the app as DMA-BUF: not decoded into while their frame lives.
     leases: Vec<(VASurfaceID, Weak<()>)>,
-    /// Extra surfaces per session for the pictures the app holds (`set_exporting`).
-    spares: usize,
 }
 
 /// Surfaces added to each session while exporting: the frame queue (4 by default) and the
 /// renderer (the picture on screen and the one before) hold exported pictures.
 const EXPORT_SPARES: usize = 8;
+
+/// Import happens before the registry can apply stream colour to CPU pictures.
+/// A renderer must see the transfer function before deciding whether to accept.
+fn export_color(stream: Option<StreamColor>, crop: (u32, u32, u32, u32), mut color: ColorInfo) -> Option<ColorInfo> {
+    if crop.0 != 0 || crop.1 != 0 {
+        return None;
+    }
+    color.apply_stream(&stream?);
+    Some(color)
+}
 
 /// Parameter buffers for one picture, let go of when dropped.
 pub struct Buffers<'a> {
@@ -84,19 +94,10 @@ impl Drop for Buffers<'_> {
 }
 
 impl Gpu {
-    pub fn open() -> Result<Gpu> {
-        Ok(Gpu { display: Display::open()?, session: None, retired: Vec::new(), leases: Vec::new(), spares: 0, importer: None, import_failed: false })
-    }
-
-    /// Whether this libva can export surfaces as DMA-BUF (`vaExportSurfaceHandle`, libva 2.1).
-    pub fn can_export(&self) -> bool {
-        self.display.va.vaExportSurfaceHandle.is_some()
-    }
-
-    /// Pictures are to be exported (`export`): sessions made from now on get spare surfaces for
-    /// the ones the app holds.
-    pub fn set_exporting(&mut self) {
-        self.spares = EXPORT_SPARES;
+    pub fn open(stream: &StreamInfo, dmabuf: bool) -> Result<Gpu> {
+        let display = Display::open()?;
+        let export = (dmabuf && display.va.vaExportSurfaceHandle.is_some()).then(|| StreamColor::of(stream));
+        Ok(Gpu { display, session: None, retired: Vec::new(), leases: Vec::new(), importer: None, export })
     }
 
     /// Whether the app still holds this surface's picture.
@@ -121,7 +122,7 @@ impl Gpu {
         }
         self.release(held);
         let (profile, w, h, count, deep) = key;
-        let count = count + self.spares;
+        let count = count + if self.export.is_some() { EXPORT_SPARES } else { 0 };
         let (va, dpy) = (self.display.va, self.display.dpy);
         let format = if deep { VA_RT_FORMAT_YUV420_10 } else { VA_RT_FORMAT_YUV420 };
         let mut config = VA_INVALID_ID;
@@ -243,10 +244,9 @@ impl Gpu {
         self.session.as_ref()?.pool.surfaces.iter().copied().find(|s| !held(*s) && !self.leased(*s))
     }
 
-    /// A decoded surface's picture for the app: exported as DMA-BUF when `export` and the picture
-    /// starts at the surface's corner, else copied off the GPU as I420 (`read`).
-    pub fn output(&mut self, surface: VASurfaceID, crop: (u32, u32, u32, u32), color: ColorInfo, pts: Duration, ten_bit: bool, export: bool) -> Result<crate::decode::DecodedFrame> {
-        if export && !self.import_failed && crop.0 == 0 && crop.1 == 0 {
+    /// Export the picture as DMA-BUF when possible, else copy it off the GPU as I420.
+    pub fn output(&mut self, surface: VASurfaceID, crop: (u32, u32, u32, u32), color: ColorInfo, pts: Duration, ten_bit: bool) -> Result<crate::decode::DecodedFrame> {
+        if let Some(color) = export_color(self.export, crop, color) {
             let picture = self.export(surface, (crop.2, crop.3), color, pts);
             let Some(importer) = &self.importer else {
                 return picture.map(crate::decode::DecodedFrame::DmaBuf);
@@ -255,14 +255,14 @@ impl Gpu {
                 return Ok(crate::decode::DecodedFrame::DmaBuf(frame));
             }
             log::debug!("VA-API: cannot share picture with renderer, copying this and subsequent pictures");
-            self.import_failed = true;
+            self.export = None;
         }
         self.read(surface, crop, color, pts, ten_bit).map(crate::decode::DecodedFrame::Yuv)
     }
 
     /// A surface's picture as DMA-BUF file descriptors, one composed layer (NV12 or P010). The
     /// surface isn't decoded into again until the frame and its clones are dropped.
-    pub fn export(&mut self, surface: VASurfaceID, (width, height): (u32, u32), color: ColorInfo, pts: Duration) -> Result<crate::dmabuf::DmaBufFrame> {
+    fn export(&mut self, surface: VASurfaceID, (width, height): (u32, u32), color: ColorInfo, pts: Duration) -> Result<crate::dmabuf::DmaBufFrame> {
         let (va, dpy) = (self.display.va, self.display.dpy);
         let export = va.vaExportSurfaceHandle.ok_or(Error::Unsupported("DMA-BUF export (libva older than 2.1)"))?;
         self.display.check(unsafe { (va.vaSyncSurface)(dpy, surface) }, "sync")?;
@@ -448,4 +448,34 @@ fn p010_to_i420<T>(bytes: &[u8], image: &VAImage, (x, y, w, h): (u32, u32, u32, 
         }
     }
     Some([luma, u, v])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::color::{ColorMatrix, Transfer};
+    use crate::demux::{Codec, StreamKind};
+
+    #[test]
+    fn export_signals_hdr_before_renderer_import() {
+        let mut stream = StreamInfo::new(0, StreamKind::Video, Codec::Vp9);
+        let picture = ColorInfo::sdr(ColorMatrix::Bt709, true);
+        for (tag, transfer) in [(16, Transfer::Pq), (18, Transfer::Hlg)] {
+            stream.transfer = Some(tag);
+            let color = export_color(Some(StreamColor::of(&stream)), (0, 0, 48, 32), picture).unwrap();
+            assert_eq!(color.transfer, transfer);
+            assert_eq!(color.matrix, picture.matrix);
+            assert!(color.full_range);
+            assert_eq!(export_color(Some(StreamColor::default()), (0, 0, 48, 32), color), Some(color));
+        }
+    }
+
+    #[test]
+    fn disabled_export_and_cropped_origins_require_copying() {
+        let color = ColorInfo::sdr(ColorMatrix::Bt601, false);
+        assert!(export_color(None, (0, 0, 48, 32), color).is_none());
+        for crop in [(2, 0, 48, 32), (0, 2, 48, 32)] {
+            assert!(export_color(Some(StreamColor::default()), crop, color).is_none());
+        }
+    }
 }

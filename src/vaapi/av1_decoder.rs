@@ -51,19 +51,13 @@ pub struct Av1Decoder {
     seen_frame_header: bool,
     /// 10-bit pictures as 16-bit samples (`OutputPrefs::ten_bit`), else 8-bit.
     ten_bit_out: bool,
-    /// Pictures go to the app as DMA-BUF (`OutputPrefs::dmabuf`).
-    export: bool,
 }
 
 impl Av1Decoder {
     pub fn new(stream: &StreamInfo, ten_bit_out: bool, dmabuf: bool) -> Result<Self> {
-        let mut gpu = Gpu::open()?;
+        let gpu = Gpu::open(stream, dmabuf)?;
         if !gpu.display.decode_profiles().contains(&VAProfileAV1Profile0) {
             return Err(Error::Unsupported("AV1 on this GPU"));
-        }
-        let export = dmabuf && gpu.can_export();
-        if export {
-            gpu.set_exporting();
         }
         let mut decoder = Av1Decoder {
             gpu,
@@ -75,7 +69,6 @@ impl Av1Decoder {
             frames: VecDeque::new(),
             seen_frame_header: false,
             ten_bit_out,
-            export,
         };
         // An av1C record: four bytes, then the stream's configuration OBUs (its sequence header).
         if let Some(config) = stream.extradata.as_deref().filter(|c| c.len() > 4 && c[0] == 0x81) {
@@ -167,7 +160,7 @@ impl Av1Decoder {
             if h.frame_type == av1::FrameType::Key {
                 self.slots = [Some(shown); NUM_REF_FRAMES];
             }
-            let frame = self.gpu.output(shown.display, shown.rect, shown.color, pts, self.ten_bit_out, self.export)?;
+            let frame = self.gpu.output(shown.display, shown.rect, shown.color, pts, self.ten_bit_out)?;
             self.frames.push_back(frame);
             self.seen_frame_header = false;
             return Ok(end);
@@ -426,7 +419,7 @@ impl Av1Decoder {
             }
         }
         if h.show_frame {
-            let frame = self.gpu.output(stored.display, stored.rect, stored.color, c.pts, self.ten_bit_out, self.export)?;
+            let frame = self.gpu.output(stored.display, stored.rect, stored.color, c.pts, self.ten_bit_out)?;
             self.frames.push_back(frame);
         }
         Ok(())

@@ -8,7 +8,7 @@ use super::sys::*;
 use super::vp9::{self, Frame, Header, State};
 use crate::color::ColorInfo;
 use crate::decode::{ColorMatrix, DecodedFrame, VideoDecoder};
-use crate::demux::Packet;
+use crate::demux::{Packet, StreamInfo};
 use crate::{Error, Result};
 
 /// A picture a reference slot holds.
@@ -31,24 +31,18 @@ pub struct Vp9Decoder {
     stream_size: (u32, u32),
     /// The last decoded picture's size.
     last_size: Option<(u32, u32)>,
-    /// Pictures go to the app as DMA-BUF (`OutputPrefs::dmabuf`).
-    export: bool,
 }
 
 // SAFETY: the display and every id belong to this decoder alone, used from one thread at a time.
 unsafe impl Send for Vp9Decoder {}
 
 impl Vp9Decoder {
-    pub fn new(ten_bit_out: bool, stream_size: (u32, u32), dmabuf: bool) -> Result<Self> {
-        let mut gpu = Gpu::open()?;
-        let export = dmabuf && gpu.can_export();
-        if export {
-            gpu.set_exporting();
-        }
+    pub fn new(stream: &StreamInfo, ten_bit_out: bool, dmabuf: bool) -> Result<Self> {
+        let gpu = Gpu::open(stream, dmabuf)?;
         if !gpu.display.decode_profiles().contains(&VAProfileVP9Profile0) {
             return Err(Error::Unsupported("VP9 on this GPU"));
         }
-        Ok(Vp9Decoder { gpu, state: State::default(), slots: [None; 8], frames: VecDeque::new(), ten_bit_out, stream_size, last_size: None, export })
+        Ok(Vp9Decoder { gpu, state: State::default(), slots: [None; 8], frames: VecDeque::new(), ten_bit_out, stream_size: (stream.width, stream.height), last_size: None })
     }
 
     fn frame(&mut self, data: &[u8], pts: Duration) -> Result<()> {
@@ -155,7 +149,7 @@ impl Vp9Decoder {
     }
 
     fn show(&mut self, p: &Picture, pts: Duration) -> Result<()> {
-        let frame = self.gpu.output(p.surface, (0, 0, p.size.0, p.size.1), p.color, pts, self.ten_bit_out, self.export)?;
+        let frame = self.gpu.output(p.surface, (0, 0, p.size.0, p.size.1), p.color, pts, self.ten_bit_out)?;
         self.frames.push_back(frame);
         Ok(())
     }

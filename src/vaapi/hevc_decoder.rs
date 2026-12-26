@@ -48,8 +48,6 @@ pub struct HevcDecoder {
     scratch: Vec<u8>,
     /// 10-bit pictures as 16-bit samples (`OutputPrefs::ten_bit`), else 8-bit.
     ten_bit_out: bool,
-    /// Pictures go to the app as DMA-BUF (`OutputPrefs::dmabuf`).
-    export: bool,
     /// The next picture starts a coded video sequence: the stream's first, or the first after an
     /// end of sequence. Until an IRAP picture comes, nothing can be decoded.
     new_sequence: bool,
@@ -62,14 +60,10 @@ pub struct HevcDecoder {
 
 impl HevcDecoder {
     pub fn new(stream: &StreamInfo, ten_bit_out: bool, dmabuf: bool) -> Result<Self> {
-        let mut gpu = Gpu::open()?;
+        let gpu = Gpu::open(stream, dmabuf)?;
         let have = gpu.display.decode_profiles();
         if !have.contains(&VAProfileHEVCMain) {
             return Err(Error::Unsupported("HEVC on this GPU"));
-        }
-        let export = dmabuf && gpu.can_export();
-        if export {
-            gpu.set_exporting();
         }
         let annexb = stream.extradata.as_deref().and_then(|c| AnnexB::from_config(ParamSetFormat::Hvcc, c));
         Ok(HevcDecoder {
@@ -83,7 +77,6 @@ impl HevcDecoder {
             frames: VecDeque::new(),
             scratch: Vec::new(),
             ten_bit_out,
-            export,
             new_sequence: true,
             skip_rasl: false,
             skipping: false,
@@ -400,7 +393,7 @@ impl HevcDecoder {
     /// Copies (or exports) pictures off the GPU, in the order given.
     fn output(&mut self, pictures: &[Picture]) -> Result<()> {
         for p in pictures {
-            let frame = self.gpu.output(p.surface, p.rect, p.color, p.pts, self.ten_bit_out, self.export)?;
+            let frame = self.gpu.output(p.surface, p.rect, p.color, p.pts, self.ten_bit_out)?;
             self.frames.push_back(frame);
         }
         Ok(())
