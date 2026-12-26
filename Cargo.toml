@@ -19,6 +19,8 @@ default = ["native", "http", "hls", "audio-output", "ffmpeg-cli", "media-foundat
 # Pure-Rust, permissively licensed decoders: AV1 (rav1d), VP9 (vp9-mt), VP8 (oximedia-codec),
 # ProRes (oxideav-prores), Opus, Vorbis, FLAC (claxon); MP4/MOV demuxing.
 native = ["dep:rav1d", "dep:vp9-mt", "dep:oximedia-codec", "dep:oxideav-prores", "dep:re_mp4", "dep:opus-pure", "dep:lewton", "dep:claxon"]
+# Optional in-process AVC/HEVC fallback. No external binaries.
+native-h26x = ["native", "dep:rust_h264", "dep:rusty_h265"]
 # AAC (LC, Main, LTP, HE-AAC v1/v2) via rusty_aac: pure Rust, Apache-2.0.
 native-aac = ["dep:rusty_aac"]
 # MP3 in pure Rust (rusty_mp3, Apache-2.0), in any container.
@@ -74,6 +76,8 @@ rubato = "5"
 fast_image_resize = { version = "6", features = ["rayon"] }
 rtrb = "0.4"
 cpal = { version = "0.18", optional = true }
+rust_h264 = { version = "=0.6.1", optional = true }
+rusty_h265 = { version = "=1.0.0", optional = true }
 rusty_aac = { version = "1.1", optional = true }
 rusty_mp3 = { version = "=1.0.0", optional = true }
 
@@ -123,3 +127,12 @@ opt-level = 3
 
 [profile.dev.package.vp9-mt]
 opt-level = 3
+
+[profile.dev.package.rust_h264]
+opt-level = 2
+
+[profile.dev.package.rusty_h265]
+opt-level = 2
+
+[profile.dev.package.rusty_h265-accel]
+opt-level = 2

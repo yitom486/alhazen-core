@@ -372,8 +372,8 @@ fn ffmpeg_installed_later_is_found() {
 
 #[test]
 fn missing_ffmpeg_means_unsupported_codec_not_a_hang() {
-    // Native + ffmpeg-cli only: a platform GPU decoder (NVDEC, Media Foundation) would decode
-    // HEVC and hide what this test checks.
+    // Pick a codec this build cannot decode natively and exclude platform decoders.
+    let fixture = if cfg!(feature = "native-h26x") { "mjpeg_full_range.mkv" } else { "hevc.mkv" };
     let mut registry = alhazen_core::backend::Registry::empty_with_native();
     let missing = FfmpegConfig { path: Some(PathBuf::from("/nonexistent/ffmpeg-for-alhazen-core-tests")), ..Default::default() };
     registry.register(std::sync::Arc::new(FfmpegCliBackend::new(missing.clone())));
@@ -383,7 +383,7 @@ fn missing_ffmpeg_means_unsupported_codec_not_a_hang() {
         registry: Some(std::sync::Arc::new(registry)),
         ..Default::default()
     };
-    match Player::open(Source::parse(&fixture_path("hevc.mkv")).unwrap(), config) {
+    match Player::open(Source::parse(&fixture_path(fixture)).unwrap(), config) {
         Err(Error::UnsupportedCodec { tried_backends, .. }) => assert!(tried_backends.is_empty()),
         other => panic!("expected UnsupportedCodec, got {:?}", other.err()),
     }

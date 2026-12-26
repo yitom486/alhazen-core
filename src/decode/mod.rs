@@ -3,6 +3,12 @@
 #[cfg(feature = "native-aac")]
 mod aac;
 mod audio;
+#[cfg(feature = "native-h26x")]
+pub(crate) mod h264;
+#[cfg(feature = "native-h26x")]
+mod h26x;
+#[cfg(feature = "native-h26x")]
+pub(crate) mod hevc;
 #[cfg(feature = "native-mp3")]
 mod mp3;
 #[cfg(feature = "native")]

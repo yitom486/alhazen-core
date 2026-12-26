@@ -343,7 +343,8 @@ fn without_prefer_hardware_vp9_and_av1_stay_native() {
     }
     assert_eq!(player("vp9_profile0.webm", false).stats().video_backend, Some("native"));
     assert_eq!(player("av1.webm", false).stats().video_backend, Some("native"));
-    assert_eq!(player("h264_aac.mp4", false).stats().video_backend, Some("nvdec"), "no native H.264");
+    let expected = if cfg!(feature = "native-h26x") { "native" } else { "nvdec" };
+    assert_eq!(player("h264_aac.mp4", false).stats().video_backend, Some(expected));
 }
 
 #[test]
@@ -367,9 +368,9 @@ fn variants_the_gpu_cannot_decode_still_play() {
     if !gpu() {
         return;
     }
-    let ffmpeg = Command::new("ffmpeg").arg("-version").output().is_ok();
+    let fallback = cfg!(feature = "native-h26x") || Command::new("ffmpeg").arg("-version").output().is_ok();
     for name in ["h264_10bit.mkv", "hevc_444.mkv", "vp9_444.webm"] {
-        if !ffmpeg && name != "vp9_444.webm" {
+        if !fallback && name != "vp9_444.webm" {
             eprintln!("skipped {name}: needs ffmpeg");
             continue;
         }

@@ -276,7 +276,7 @@ impl VideoDecoder for StreamColored {
 }
 
 /// Pure-Rust backend: Matroska/WebM + MP4/MOV demuxing; AV1 (rav1d), VP9 (vp9-mt),
-/// VP8 (oximedia-codec) and ProRes (oxideav-prores) decoding.
+/// VP8 (oximedia-codec), ProRes (oxideav-prores), and opt-in AVC/HEVC decoding.
 #[cfg(feature = "native")]
 pub struct NativeBackend;
 
@@ -306,10 +306,15 @@ impl Backend for NativeBackend {
     fn supports_video(&self, stream: &StreamInfo) -> bool {
         use crate::demux::Codec;
         matches!(stream.codec, Codec::Av1 | Codec::Vp9 | Codec::Vp8 | Codec::ProRes)
+            || (cfg!(feature = "native-h26x") && matches!(stream.codec, Codec::H264 | Codec::Hevc))
     }
     fn open_video_decoder(&self, stream: &StreamInfo, threads: usize, prefs: crate::output::OutputPrefs) -> Result<Box<dyn VideoDecoder>> {
         use crate::demux::Codec;
         Ok(match stream.codec {
+            #[cfg(feature = "native-h26x")]
+            Codec::H264 => Box::new(crate::decode::h264::H264Decoder::new(stream, prefs.ten_bit)?),
+            #[cfg(feature = "native-h26x")]
+            Codec::Hevc => Box::new(crate::decode::hevc::HevcDecoder::new(stream, prefs.ten_bit)?),
             Codec::Av1 => Box::new(crate::decode::Av1Decoder::new(threads, prefs.ten_bit)?),
             Codec::Vp9 => Box::new(crate::decode::Vp9Decoder::new(threads, prefs.ten_bit)),
             Codec::Vp8 => Box::new(crate::decode::Vp8Decoder::new()?),
@@ -394,7 +399,20 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "native")]
+    #[cfg(feature = "native-h26x")]
+    #[test]
+    fn h26x_software_opens_after_a_higher_priority_backend_refuses_the_stream() {
+        let mut registry = Registry::empty_with_native();
+        registry.register(Arc::new(Fake("platform", 10)));
+        assert_eq!(registry.ordered(None)[0].name(), "platform");
+        for codec in [Codec::H264, Codec::Hevc] {
+            let stream = StreamInfo::new(1, StreamKind::Video, codec);
+            let (name, _) = registry.open_video_decoder_except(&stream, 1, Default::default(), None, None).unwrap();
+            assert_eq!(name, "native");
+        }
+    }
+
+    #[cfg(all(feature = "native", not(feature = "native-h26x")))]
     #[test]
     fn native_backend_does_not_claim_h264() {
         // Native only: platform decoders (Media Foundation) and ffmpeg may claim H.264.

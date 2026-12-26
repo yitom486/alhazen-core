@@ -5,7 +5,7 @@
 
 use std::time::Duration;
 
-use alhazen_core::backend::{Backend, Registry};
+use alhazen_core::backend::Registry;
 use alhazen_core::decode::{AudioDecoder, DecodedFrame};
 use alhazen_core::demux::{Demuxer, Packet, StreamInfo, StreamKind};
 use alhazen_core::Source;
@@ -84,13 +84,17 @@ fn check(name: &str, expected: Duration) {
     eprintln!("{name}: flash {v:?}, beep (native) {native:?}");
     assert!(v.abs_diff(expected) <= Duration::from_millis(1), "{name}: flash at {v:?}, expected {expected:?}");
     assert!(native.abs_diff(v) <= Duration::from_millis(10), "{name}: native audio {native:?} vs video {v:?}");
-    let ffmpeg = alhazen_core::ffmpeg::FfmpegCliBackend::new(Default::default());
-    if ffmpeg.supports_audio(&a) {
-        let via_ffmpeg = beep(name, ffmpeg.open_audio_decoder(&a).unwrap(), &a, &packets);
-        eprintln!("{name}: beep (ffmpeg) {via_ffmpeg:?}");
-        assert!(via_ffmpeg.abs_diff(v) <= Duration::from_millis(10), "{name}: ffmpeg audio {via_ffmpeg:?} vs video {v:?}");
-    } else {
-        eprintln!("skipped the ffmpeg route: no ffmpeg");
+    #[cfg(feature = "ffmpeg-cli")]
+    {
+        use alhazen_core::backend::Backend;
+        let ffmpeg = alhazen_core::ffmpeg::FfmpegCliBackend::new(Default::default());
+        if ffmpeg.supports_audio(&a) {
+            let via_ffmpeg = beep(name, ffmpeg.open_audio_decoder(&a).unwrap(), &a, &packets);
+            eprintln!("{name}: beep (ffmpeg) {via_ffmpeg:?}");
+            assert!(via_ffmpeg.abs_diff(v) <= Duration::from_millis(10), "{name}: ffmpeg audio {via_ffmpeg:?} vs video {v:?}");
+        } else {
+            eprintln!("skipped the ffmpeg route: no ffmpeg");
+        }
     }
 }
 

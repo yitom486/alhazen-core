@@ -391,14 +391,23 @@ if let Some(m) = player.metadata() {
 
 ### Video
 
+This fork adds the opt-in `native-h26x` feature. It keeps the platform decoders
+first with the default hardware preference. For CPU-only playback or extraction,
+use `Registry::empty_with_native()` or build with
+`--no-default-features --features native-h26x`. Run the checked-in sample tests
+with `cargo test --locked --no-default-features --features native-h26x --test native_h26x`.
+The adapters preserve packet timestamps across B-frame reordering. Request
+`OutputPrefs::ten_bit` to retain high-bit-depth YUV samples. Tested inputs include
+AVC High 10 and HEVC Main, Main 10 and 4:4:4. Real-time speed depends on the CPU.
+
 | Codec | Pure Rust (all platforms) | Windows (Media Foundation) | macOS (VideoToolbox) | Linux, NVIDIA (NVDEC) | Linux, AMD/Intel (VA-API) | Android (MediaCodec) | User's ffmpeg |
 |---|---|---|---|---|---|---|---|
 | AV1 | ✅ rav1d | ✅ GPU¹ | ✅ GPU¹ ³ | ✅ GPU¹ | ✅ GPU¹ ⁶ | ✅ GPU¹ | ✅ |
 | VP9 | ✅ vp9-mt, multi-threaded | ✅ GPU¹ | ✅ GPU¹ ³ | ✅ GPU¹ | ✅ GPU¹ | ✅ GPU¹ | ✅ |
 | VP8 | ✅ oximedia-codec | | | ✅ GPU¹ | ✅ GPU¹ (Intel) | ✅ GPU¹ | ✅ |
 | Apple ProRes (422, 4444, interlaced) | ✅ oxideav-prores | | ✅ GPU¹ ³ | | | | ✅ |
-| H.264 / AVC | | ✅ GPU or software | ✅ GPU | ✅ GPU | ✅ GPU⁴ | ✅ GPU or software | ✅ |
-| H.265 / HEVC | | ✅ GPU² | ✅ GPU | ✅ GPU | ✅ GPU⁵ | ✅ GPU or software⁷ | ✅ |
+| H.264 / AVC | Optional `rust_h264` | ✅ GPU or software | ✅ GPU | ✅ GPU | ✅ GPU⁴ | ✅ GPU or software | ✅ |
+| H.265 / HEVC | Optional `rusty_h265` | ✅ GPU² | ✅ GPU | ✅ GPU | ✅ GPU⁵ | ✅ GPU or software⁷ | ✅ |
 | MJPEG, MPEG-4 Part 2, others | | | | | | | ✅ |
 
 ¹ Used when the GPU decodes it and `prefer_hardware` is on (the default); otherwise the pure-Rust
@@ -478,6 +487,7 @@ ffmpeg behind a Chocolatey/Scoop shim.
 | `videotoolbox` | ✅ | Apple's decoders on macOS (VideoToolbox, AudioToolbox). Compiles to nothing on other platforms. |
 | `nvdec` | ✅ | NVIDIA GPU decoding on Linux (NVDEC), loaded from the driver at runtime. Compiles to nothing on other platforms. |
 | `vaapi` | ✅ | AMD and Intel GPU decoding on Linux (VA-API), libva loaded at runtime. Compiles to nothing on other platforms. |
+| `native-h26x` | | AVC and HEVC software decoding (also enables `native`). |
 | `native-aac` | ✅ | AAC (LC, Main, LTP, HE-AAC v1/v2) through rusty_aac (pure Rust, Apache-2.0). |
 | `native-mp3` | ✅ | MP3 (MPEG-1/2/2.5 Layer III) through rusty_mp3 (pure Rust, Apache-2.0). |
 
@@ -586,6 +596,10 @@ VP9_VECTORS_DIR=target/vp9-vectors cargo test --release --test vp9_conformance
 Apache License, Version 2.0 ([LICENSE](LICENSE)). If you distribute software that contains
 alhazen-core, include the [NOTICE](NOTICE) text (Apache-2.0 §4(d)), for example in an "About" or
 "Licenses" screen.
+
+The optional H.26x decoders use [rust_h264 0.6.1](https://github.com/roticv/rust_h264)
+(Copyright 2025 roticv, Apache-2.0 option) and [rusty_h265 and rusty_h265-accel 1.0.0](https://github.com/Remade-With-Rust/rusty_h265)
+(Mata Network, Apache-2.0). Review codec patent requirements separately before distribution.
 
 The default build depends only on permissively licensed crates (MIT, Apache-2.0, BSD).
 AAC patents: AAC-LC's have largely expired; HE-AAC and Parametric Stereo patents may still apply in
