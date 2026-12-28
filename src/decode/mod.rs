@@ -184,6 +184,9 @@ pub trait VideoDecoder: Send {
     fn receive_frame(&mut self) -> Result<Option<DecodedFrame>>;
     /// Drops all buffered state; called on seek.
     fn flush(&mut self);
+    /// Optional seek optimization, set after flush. Omit only *output* strictly
+    /// before this PTS. Flush must clear the hint, including on backward seeks.
+    fn discard_output_before(&mut self, _pts: Duration) {}
     /// No more packets until the next `flush`: decoders with delayed output (an external
     /// process) make `receive_frame` wait for and return the rest, then `Ok(None)`.
     fn send_eof(&mut self) {}

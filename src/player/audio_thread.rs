@@ -123,7 +123,7 @@ impl AudioLoop {
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             let keep_going = match msg {
-                Msg::Flush { generation, target, audio } => {
+                Msg::Flush { generation, target, audio, .. } => {
                     if let Some(decoder) = audio {
                         self.decoder = decoder;
                         self.resampler = None;

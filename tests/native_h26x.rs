@@ -186,6 +186,75 @@ fn picture_md5(frame: &YuvFrame) -> String {
     format!("{:x}", digest.finalize())
 }
 
+// Compare to a full, uninterrupted decode using the same backend. Include
+// timestamps between pictures, the delayed EOF frame and backward seeks.
+fn check_seek_preroll(mut video: Video) {
+    let full = video.decode(30, Duration::ZERO);
+    let last = full.last().unwrap().pts;
+    for target in [
+        Duration::from_millis(717),
+        last,
+        Duration::ZERO,
+        full[9].pts,
+    ] {
+        video.demuxer.seek(target).unwrap();
+        video.decoder.flush();
+        let floor = video.demuxer.video_seek_floor(video.id, target).unwrap();
+        let first = full.iter().rposition(|frame| frame.pts <= target).unwrap();
+        assert_eq!(floor, full[first].pts);
+        assert_eq!(video.demuxer.video_seek_floor(u32::MAX, target), None);
+        if !target.is_zero() {
+            video.decoder.discard_output_before(floor);
+        }
+        let mut frames = Vec::new();
+        while let Some(packet) = video.packet() {
+            video.decoder.send_packet(&packet).unwrap();
+            video.drain(&mut frames);
+        }
+        video.decoder.send_eof();
+        video.drain(&mut frames);
+        assert_eq!(frames.len(), full.len() - first);
+        for (actual, expected) in frames.iter().zip(&full[first..]) {
+            assert_eq!(actual.pts, expected.pts);
+            assert_eq!(picture_md5(actual), picture_md5(expected));
+        }
+        // Simulate a superseded seek whose first packet never arrived.
+        video.decoder.discard_output_before(last);
+    }
+}
+
+#[test]
+fn indexed_preroll_keeps_the_right_picture_and_all_following_frames() {
+    for file in ["h264_aac.mp4", "hevc_10bit.mp4"] {
+        check_seek_preroll(Video::open(file, true));
+    }
+}
+
+#[cfg(all(target_os = "linux", feature = "nvdec"))]
+#[test]
+fn nvdec_preroll_keeps_the_right_picture_and_all_following_frames() {
+    if !alhazen_core::nvdec::available() {
+        eprintln!("skipped: no NVDEC on this machine");
+        return;
+    }
+    for file in ["h264_aac.mp4", "hevc_10bit.mp4"] {
+        let mut video = Video::open(file, true);
+        let stream = video
+            .demuxer
+            .streams()
+            .iter()
+            .find(|s| s.id == video.id)
+            .unwrap();
+        let prefs = OutputPrefs {
+            ten_bit: true,
+            ..Default::default()
+        };
+        video.decoder =
+            Box::new(alhazen_core::nvdec::NvdecVideoDecoder::new(stream, prefs).unwrap());
+        check_seek_preroll(video);
+    }
+}
+
 #[test]
 fn hevc_main_and_main10_match_every_reference_picture_in_display_order() {
     for (name, depth, reference) in [

@@ -267,6 +267,9 @@ impl VideoDecoder for StreamColored {
     fn send_eof(&mut self) {
         self.inner.send_eof();
     }
+    fn discard_output_before(&mut self, pts: std::time::Duration) {
+        self.inner.discard_output_before(pts);
+    }
     fn set_output_hint(&mut self, max: Option<(u32, u32)>) {
         self.inner.set_output_hint(max);
     }

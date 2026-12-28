@@ -66,6 +66,7 @@ struct Inner {
     /// The hint changed since the decoder's target size was set.
     retarget: bool,
     frames: VecDeque<DecodedFrame>,
+    discard_before: Duration,
     host: Host,
     /// The first error raised inside a callback (callbacks can only return 0).
     error: Option<Error>,
@@ -130,6 +131,7 @@ impl NvdecVideoDecoder {
             hint: None,
             retarget: false,
             frames: VecDeque::new(),
+            discard_before: Duration::ZERO,
             host: Host { ptr: std::ptr::null_mut(), len: 0 },
             error: None,
             stream_matrix: stream.color_matrix,
@@ -297,9 +299,14 @@ impl VideoDecoder for NvdecVideoDecoder {
         }
         let inner = self.inner();
         inner.frames.clear();
+        inner.discard_before = Duration::ZERO;
         inner.error = None;
         self.send_av1_config = self.av1_config.is_some();
         self.since_keyframe = None;
+    }
+
+    fn discard_output_before(&mut self, pts: Duration) {
+        self.inner().discard_before = pts;
     }
 
     fn send_eof(&mut self) {
@@ -439,6 +446,13 @@ impl Inner {
 
     /// A picture is due for display: copy it out (scaled) and queue it.
     fn on_display(&mut self, disp: &CUVIDPARSERDISPINFO) -> Result<()> {
+        // The parser already decoded this picture and owns its references. Avoid
+        // mapping, synchronizing and exporting surfaces that cannot be shown.
+        let pts = Duration::from_nanos(disp.timestamp.max(0) as u64);
+        if pts < self.discard_before {
+            return Ok(());
+        }
+        self.discard_before = Duration::ZERO;
         let s = self.setup.ok_or_else(|| Error::Decode("NVDEC: picture before format".into()))?;
         let decoder = self.live_decoder()?;
         let api = self.dev.api();
@@ -452,7 +466,6 @@ impl Inner {
             unsafe { (api.cuvidMapVideoFrame64)(decoder, disp.picture_index, &mut dptr, &mut pitch, &mut proc) },
             "map frame",
         )?;
-        let pts = Duration::from_nanos(disp.timestamp.max(0) as u64);
         if let Some(exporter) = &mut self.exporter {
             let picture = exporter.export(self.dev, dptr, pitch as usize, s.target, s.bit_depth > 8, s.color, pts);
             let prepared = match (picture, &self.importer) {

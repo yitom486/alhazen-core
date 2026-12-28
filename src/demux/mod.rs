@@ -290,6 +290,12 @@ pub trait Demuxer: Send {
     /// Repositions so the next video packet is a keyframe at or before `target`.
     /// Returns that keyframe's timestamp (or the closest position reached).
     fn seek(&mut self, target: Duration) -> Result<Duration>;
+    /// After seeking, a known picture timestamp at or before the target. A decoder
+    /// may omit older output, but must still decode every reference picture.
+    /// Without a sample index the player keeps the normal last-before-target path.
+    fn video_seek_floor(&self, _stream: u32, _target: Duration) -> Option<Duration> {
+        None
+    }
     /// Tags and cover art, when the file has any.
     fn metadata(&self) -> Option<&Metadata> {
         None

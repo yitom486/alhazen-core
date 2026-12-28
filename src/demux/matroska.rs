@@ -24,6 +24,8 @@ pub struct MatroskaDemuxer {
     first_cluster: u64,
     /// (cue time in timestamp ticks, absolute cluster offset), sorted by time.
     cues: Vec<(u64, u64)>,
+    /// Monotone (keyframe ticks, cluster offset) pairs built lazily for files without Cues.
+    seek_points: Vec<(u64, u64)>,
     cluster_ts: u64,
     /// After a seek, drop video packets until the first keyframe.
     need_keyframe: bool,
@@ -64,6 +66,7 @@ impl MatroskaDemuxer {
             segment_end: segment.size.map(|size| segment.data_start + size),
             first_cluster: 0,
             cues: Vec::new(),
+            seek_points: Vec::new(),
             cluster_ts: 0,
             need_keyframe: false,
             video_track: None,
@@ -664,10 +667,17 @@ impl Demuxer for MatroskaDemuxer {
             return Err(Error::Seek(format!("{} is not seekable", self.r.source().description())));
         }
         let ticks = (target.as_nanos() / self.scale_ns as u128) as u64;
-        let (pos, ts) = match self.cues.iter().rev().find(|(t, _)| *t <= ticks) {
-            Some(&(t, pos)) => (pos, t),
-            None if !self.cues.is_empty() => (self.cues[0].1, self.cues[0].0),
-            None => self.scan_clusters(ticks)?,
+        let (pos, ts) = if self.cues.is_empty() {
+            // Only read the headers on disk. Preserve read-ahead for network sources.
+            let local = self.r.source().is_local();
+            self.r.set_sparse(local);
+            let result = self.scan_clusters(ticks);
+            self.r.set_sparse(false);
+            result?
+        } else {
+            let next = self.cues.partition_point(|&(time, _)| time <= ticks);
+            let (time, offset) = self.cues[next.saturating_sub(1)];
+            (offset, time)
         };
         self.r.seek_to(pos)?;
         self.pending.clear();
@@ -678,40 +688,74 @@ impl Demuxer for MatroskaDemuxer {
 }
 
 impl MatroskaDemuxer {
-    /// Without Cues: walk cluster headers to find the last cluster starting at or before `ticks`.
+    /// No Cues: retain verified random access points, never just cluster boundaries.
+    /// Resume from the last known keyframe when extending the index. This also
+    /// lets a seek interrupted by an error retry without trusting partial data.
     fn scan_clusters(&mut self, ticks: u64) -> Result<(u64, u64)> {
-        let mut best = (self.first_cluster, 0);
-        self.r.seek_to(self.first_cluster)?;
+        let count = self.seek_points.partition_point(|&(time, _)| time <= ticks);
+        let mut best = match count {
+            0 => (self.first_cluster, 0),
+            _ => {
+                let (time, offset) = self.seek_points[count - 1];
+                (offset, time)
+            }
+        };
+        if count < self.seek_points.len() || best.1 == ticks {
+            return Ok(best);
+        }
+
+        self.r.seek_to(best.0)?;
         loop {
             let start = self.r.position();
-            let Some(h) = self.r.read_header()? else { break };
-            if h.id != id::CLUSTER {
-                match h.size {
-                    Some(size) => {
-                        self.r.skip(size)?;
-                        continue;
-                    }
-                    None => break,
-                }
-            }
-            let Some(size) = h.size else { break };
-            let first = self.header()?;
-            if first.id != id::TIMESTAMP {
+            if self.segment_end.is_some_and(|end| start >= end) {
                 break;
             }
-            let ts = self.r.read_uint(known(first)?)?;
+            let Some(h) = self.r.read_header()? else { break };
+            let Some(size) = h.size else { break };
+            let end = h.data_start.checked_add(size).ok_or_else(|| demux("element end overflow"))?;
+            if self.segment_end.is_some_and(|limit| end > limit) || self.r.source().byte_len().is_some_and(|len| end > len) {
+                return Err(demux("element extends past the segment or file"));
+            }
+            if h.id != id::CLUSTER {
+                self.r.skip(size)?;
+                continue;
+            }
+            let Some(ts) = self.cluster_timestamp(end)? else { break };
             if ts > ticks {
                 break;
             }
-            let end = h.data_start + size;
-            // A cluster is a valid seek point only if it holds a video keyframe at or before the
-            // target; otherwise `need_keyframe` would skip forward past the target.
             if let Some(key_ts) = self.first_video_keyframe(ts, end, ticks)? {
                 best = (start, key_ts);
+                // At most 1 MiB per demuxer, including pathological all-intra files.
+                if self.seek_points.len() < 65_536 && self.seek_points.last().is_none_or(|&(t, _)| key_ts > t) {
+                    self.seek_points.push((key_ts, start));
+                }
             }
             self.r.seek_to(end)?;
         }
         Ok(best)
+    }
+
+    fn cluster_timestamp(&mut self, end: u64) -> Result<Option<u64>> {
+        while self.r.position() < end {
+            let (id, size) = self.seek_child(end)?;
+            match id {
+                id::TIMESTAMP => return Ok(Some(self.r.read_uint(size)?)),
+                id::CRC32 | id::VOID => self.r.skip(size)?,
+                _ => return Ok(None),
+            }
+        }
+        Ok(None)
+    }
+
+    /// Never use an untrusted element length to skip into the next cluster.
+    fn seek_child(&mut self, end: u64) -> Result<(u32, u64)> {
+        let h = self.header()?;
+        let size = known(h)?;
+        if h.data_start > end || size > end - h.data_start {
+            return Err(demux("element extends past its parent"));
+        }
+        Ok((h.id, size))
     }
 
     /// Timestamp of the first video keyframe in the cluster (children up to `end`, cluster
@@ -727,9 +771,8 @@ impl MatroskaDemuxer {
             Some((track as u32, rel, head.get(n + 2).copied()))
         };
         while self.r.position() < end {
-            let h = self.header()?;
-            let size = known(h)?;
-            let (block, keyframe) = match h.id {
+            let (id, size) = self.seek_child(end)?;
+            let (block, keyframe) = match id {
                 id::SIMPLE_BLOCK => {
                     let head = self.r.read_bytes(size.min(11))?;
                     self.r.skip(size - head.len() as u64)?;
@@ -738,12 +781,11 @@ impl MatroskaDemuxer {
                     (block, key)
                 }
                 id::BLOCK_GROUP => {
-                    let group_end = h.data_start + size;
+                    let group_end = self.r.position() + size;
                     let (mut block, mut has_reference) = (None, false);
                     while self.r.position() < group_end {
-                        let c = self.header()?;
-                        let c_size = known(c)?;
-                        match c.id {
+                        let (child, c_size) = self.seek_child(group_end)?;
+                        match child {
                             id::BLOCK => {
                                 let head = self.r.read_bytes(c_size.min(11))?;
                                 self.r.skip(c_size - head.len() as u64)?;
@@ -767,7 +809,7 @@ impl MatroskaDemuxer {
                 && track == video
                 && keyframe
             {
-                let ts = (cluster_ts as i64 + rel as i64).max(0) as u64;
+                let ts = cluster_ts.saturating_add_signed(i64::from(rel));
                 return Ok((ts <= ticks).then_some(ts));
             }
         }
@@ -957,6 +999,69 @@ mod tests {
             assert!(p.keyframe);
             assert_eq!(p.pts, Duration::from_millis(expect_ms));
         }
+    }
+
+    // Two small, independent keyframes without a SeekHead or Cues. The caller
+    // controls the elements that precede the second cluster's timestamp.
+    fn uncued_bytes(prefix: &[u8]) -> Vec<u8> {
+        let mut data = vec![
+            0x1a, 0x45, 0xdf, 0xa3, 0x80, // EBML
+            0x18, 0x53, 0x80, 0x67, 0xff, // Segment
+            0x16, 0x54, 0xae, 0x6b, 0x8f, 0xae, 0x8d, // Tracks and TrackEntry
+            0xd7, 0x81, 1, 0x83, 0x81, 1, 0x86, 0x85, b'V', b'_', b'V', b'P', b'9',
+        ];
+        for (ts, extra) in [(0u16, &[][..]), (1000, prefix)] {
+            data.extend([0x1f, 0x43, 0xb6, 0x75, 0x8b + extra.len() as u8]);
+            data.extend(extra);
+            data.extend([0xe7, 0x82]);
+            data.extend(ts.to_be_bytes());
+            data.extend([0xa3, 0x85, 0x81, 0, 0, 0x80, 1]);
+        }
+        data
+    }
+
+    fn uncued(data: Vec<u8>) -> MatroskaDemuxer {
+        MatroskaDemuxer::open(Box::new(crate::source::MemorySource::new(data, "no-cues"))).unwrap()
+    }
+
+    #[test]
+    fn seek_without_cues_accepts_global_elements_before_timestamp() {
+        let crc = &[0xbf, 0x84, 0, 0, 0, 0][..];
+        let padding = &[0xec, 0x81, 0][..];
+        for prefix in [crc, padding, &[crc, padding].concat()] {
+            let mut d = uncued(uncued_bytes(prefix));
+            for (ms, key) in [(1500, 1000), (999, 0), (1000, 1000), (0, 0)] {
+                let expected = Duration::from_millis(key);
+                assert_eq!(d.seek(Duration::from_millis(ms)).unwrap(), expected);
+                let p = d.next_packet().unwrap().unwrap();
+                assert!(p.keyframe);
+                assert_eq!(p.pts, expected);
+                assert_eq!(d.seek_points.len(), 2);
+            }
+        }
+    }
+
+    #[test]
+    fn seek_without_cues_rejects_children_outside_the_cluster() {
+        for prefix in [&[0xec, 0xfe][..], &[0xbf, 0xff], &[0xe7, 0x89], &[0xa0, 0xfe]] {
+            let mut d = uncued(uncued_bytes(prefix));
+            assert!(d.seek(Duration::from_secs(2)).is_err(), "{prefix:?}");
+        }
+    }
+
+    #[test]
+    fn seek_without_cues_does_not_index_unknown_or_truncated_clusters() {
+        let mut data = uncued_bytes(&[]);
+        let last = data.len() - 11 - 1;
+        data[last] = 0xff; // Unknown size: use the last verified keyframe.
+        let mut d = uncued(data);
+        assert_eq!(d.seek(Duration::from_secs(2)).unwrap(), Duration::ZERO);
+        assert_eq!(d.seek_points.len(), 1);
+        let mut data = uncued_bytes(&[]);
+        data.pop();
+        let mut d = uncued(data);
+        assert!(d.seek(Duration::from_secs(2)).is_err());
+        assert_eq!(d.seek_points.len(), 1);
     }
 
     #[test]

@@ -30,6 +30,7 @@ pub(crate) struct H264Decoder {
     decoder: Option<OrderedDecoder<Picture>>,
     ready: VecDeque<(Frame, Picture)>,
     ten_bit: bool,
+    discard_before: Duration,
     matrix: Option<ColorMatrix>,
     full_range: Option<bool>,
     color: ColorInfo,
@@ -42,6 +43,7 @@ impl H264Decoder {
             decoder: None,
             ready: VecDeque::new(),
             ten_bit,
+            discard_before: Duration::ZERO,
             matrix: stream.color_matrix.and_then(ColorMatrix::from_h273),
             full_range: stream.full_range,
             color: ColorInfo::sdr(ColorMatrix::guess_for_height(stream.height), false),
@@ -121,10 +123,13 @@ impl VideoDecoder for H264Decoder {
     }
 
     fn receive_frame(&mut self) -> Result<Option<DecodedFrame>> {
-        self.ready
-            .pop_front()
-            .map(|(frame, picture)| convert(frame, picture, self.ten_bit).map(DecodedFrame::Yuv))
-            .transpose()
+        while let Some((frame, picture)) = self.ready.pop_front() {
+            if picture.pts >= self.discard_before {
+                self.discard_before = Duration::ZERO;
+                return convert(frame, picture, self.ten_bit).map(|yuv| Some(yuv.into()));
+            }
+        }
+        Ok(None)
     }
 
     fn send_eof(&mut self) {
@@ -133,7 +138,12 @@ impl VideoDecoder for H264Decoder {
         }
     }
 
+    fn discard_output_before(&mut self, pts: Duration) {
+        self.discard_before = pts;
+    }
+
     fn flush(&mut self) {
+        self.discard_before = Duration::ZERO;
         self.decoder = None;
         self.ready.clear();
         self.units.reset();

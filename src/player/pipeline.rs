@@ -35,7 +35,7 @@ const MAX_DECODE_ERRORS: u32 = 3;
 pub(super) enum Msg {
     Packet(Packet),
     /// A seek happened: drop decoder state; frames before `target` are decoded but not shown.
-    Flush { generation: u64, target: Duration, audio: Option<Box<dyn AudioDecoder>> },
+    Flush { generation: u64, target: Duration, video_floor: Option<Duration>, audio: Option<Box<dyn AudioDecoder>> },
     Eof { generation: u64 },
     /// The stream's format changes from the next packet on (an HLS variant switch): reopen the
     /// decoder for it.
@@ -204,7 +204,9 @@ fn demux_loop(
             }
             for route in &mut routes {
                 let decoder = audio.take_if(|change| route.stream == change.stream).map(|change| change.decoder);
-                if !send_to(shared, route, &commands, Msg::Flush { generation, target, audio: decoder }) {
+                let video_floor = demuxer.video_seek_floor(route.stream, target);
+                let flush = Msg::Flush { generation, target, video_floor, audio: decoder };
+                if !send_to(shared, route, &commands, flush) {
                     return;
                 }
             }
@@ -370,8 +372,11 @@ impl DecodeLoop {
                 Err(RecvTimeoutError::Disconnected) => return,
             };
             let keep_going = match msg {
-                Msg::Flush { generation, target, .. } => {
+                Msg::Flush { generation, target, video_floor, .. } => {
                     self.decoder.flush();
+                    if let Some(floor) = video_floor {
+                        self.decoder.discard_output_before(floor);
+                    }
                     self.generation = generation;
                     self.target = Some(target);
                     self.held = None;

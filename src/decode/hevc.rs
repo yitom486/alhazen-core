@@ -12,6 +12,7 @@ pub(crate) struct HevcDecoder {
     units: AccessUnits,
     color: ColorInfo,
     ten_bit: bool,
+    discard_before: Duration,
 }
 
 fn fresh_decoder() -> Decoder {
@@ -31,6 +32,7 @@ impl HevcDecoder {
             units: AccessUnits::new(stream)?,
             color: ColorInfo::resolve(stream, vui, stream.height),
             ten_bit,
+            discard_before: Duration::ZERO,
         })
     }
 }
@@ -53,10 +55,17 @@ impl VideoDecoder for HevcDecoder {
     }
 
     fn receive_frame(&mut self) -> Result<Option<DecodedFrame>> {
-        match self.decoder.next_frame() {
-            Ok(frame) => convert(&frame, self.color, self.ten_bit).map(|yuv| Some(yuv.into())),
-            Err(rusty_h265::Error::Again | rusty_h265::Error::Eof) => Ok(None),
-            Err(error) => Err(decode_error(error)),
+        loop {
+            let frame = match self.decoder.next_frame() {
+                Ok(frame) => frame,
+                Err(rusty_h265::Error::Again | rusty_h265::Error::Eof) => return Ok(None),
+                Err(error) => return Err(decode_error(error)),
+            };
+            if frame.pts.is_some_and(|pts| pts >= 0 && (pts as u128) < self.discard_before.as_nanos()) {
+                continue;
+            }
+            self.discard_before = Duration::ZERO;
+            return convert(&frame, self.color, self.ten_bit).map(|yuv| Some(yuv.into()));
         }
     }
 
@@ -66,7 +75,12 @@ impl VideoDecoder for HevcDecoder {
         self.decoder.flush();
     }
 
+    fn discard_output_before(&mut self, pts: Duration) {
+        self.discard_before = pts;
+    }
+
     fn flush(&mut self) {
+        self.discard_before = Duration::ZERO;
         self.decoder = fresh_decoder();
         self.units.reset();
     }

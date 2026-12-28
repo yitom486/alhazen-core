@@ -55,6 +55,8 @@ pub mod id {
     pub const CUE_TRACK: u32 = 0xF7;
     pub const CUE_CLUSTER_POSITION: u32 = 0xF1;
     pub const CLUSTER: u32 = 0x1F43_B675;
+    pub const CRC32: u32 = 0xBF;
+    pub const VOID: u32 = 0xEC;
     pub const TIMESTAMP: u32 = 0xE7;
     pub const SIMPLE_BLOCK: u32 = 0xA3;
     pub const BLOCK_GROUP: u32 = 0xA0;

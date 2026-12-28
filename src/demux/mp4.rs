@@ -38,6 +38,8 @@ pub struct Mp4Demuxer {
     samples: Vec<SampleRef>,
     cursor: usize,
     video_track: Option<u32>,
+    /// Video keyframe sample indices in presentation order, built on the first seek.
+    video_keys: Option<Vec<usize>>,
     metadata: Option<Metadata>,
 }
 
@@ -243,7 +245,7 @@ impl Mp4Demuxer {
         let samples = interleave_by_time(samples);
         let video_track = streams.iter().find(|s| s.kind == StreamKind::Video).map(|s| s.id);
         let readers = plan_readers(src, &samples, max_shared_window);
-        Ok(Self { readers, streams, subtitles, samples, cursor: 0, video_track, metadata: (!meta.is_empty()).then_some(meta) })
+        Ok(Self { readers, streams, subtitles, samples, cursor: 0, video_track, video_keys: None, metadata: (!meta.is_empty()).then_some(meta) })
     }
 }
 
@@ -288,18 +290,44 @@ impl Demuxer for Mp4Demuxer {
         Ok(Some(Packet { stream: s.stream, pts: s.pts, keyframe: s.keyframe, data, generation: 0 }))
     }
 
-    fn seek(&mut self, target: Duration) -> Result<Duration> {
-        let video = self.video_track;
-        let is_video_key = |s: &SampleRef| Some(s.stream) == video && s.keyframe;
-        let key = self
-            .samples
+    fn video_seek_floor(&self, stream: u32, target: Duration) -> Option<Duration> {
+        if self.video_track != Some(stream)
+            || !self.streams.iter().any(|s| s.id == stream && matches!(s.codec, Codec::H264 | Codec::Hevc))
+        {
+            return None;
+        }
+        // The index is in decode order, not presentation order (B pictures).
+        // A bounded prefix is enough: even for very long GOPs an earlier floor
+        // is safe and merely gives the decoder a few extra pictures to output.
+        self.samples[self.cursor..]
             .iter()
-            .enumerate()
-            .filter(|(_, s)| is_video_key(s) && s.pts <= target)
-            .max_by_key(|(_, s)| s.pts)
-            .or_else(|| self.samples.iter().enumerate().find(|(_, s)| is_video_key(s)))
-            .map(|(i, _)| i)
-            .unwrap_or(0);
+            .take(512)
+            .filter(|s| s.stream == stream && s.pts <= target && s.size != 0)
+            .map(|s| s.pts)
+            .max()
+    }
+
+    fn seek(&mut self, target: Duration) -> Result<Duration> {
+        let keys = self.video_keys.get_or_insert_with(|| {
+            let mut keys = Vec::new();
+            if let Some(video) = self.video_track {
+                for (i, sample) in self.samples.iter().enumerate() {
+                    if sample.stream == video && sample.keyframe {
+                        keys.push(i);
+                    }
+                }
+                // Keep the last sample in decode order on equal PTS, as max_by_key did.
+                keys.sort_unstable_by_key(|&i| (self.samples[i].pts, i));
+            }
+            keys
+        });
+        let next = keys.partition_point(|&i| self.samples[i].pts <= target);
+        let key = if next == 0 {
+            // Before all keyframes, start at the first one in decode order.
+            keys.iter().copied().min().unwrap_or(0)
+        } else {
+            keys[next - 1]
+        };
         // Samples of other tracks with the keyframe's decode time sort before it (by track id).
         let mut index = key;
         while index > 0 && self.samples[index - 1].dts_ns == self.samples[key].dts_ns {
@@ -1145,6 +1173,23 @@ mod tests {
         assert!(p.keyframe);
         assert_eq!(p.pts, Duration::from_secs(1));
         assert_eq!(d.seek(Duration::from_millis(400)).unwrap(), Duration::ZERO);
+    }
+
+    #[test]
+    fn repeated_seek_handles_reordered_and_equal_keyframe_timestamps() {
+        let mut d = open();
+        d.samples.truncate(4);
+        for (i, ms) in [400, 100, 100, 300].into_iter().enumerate() {
+            d.samples[i].pts = Duration::from_millis(ms);
+            d.samples[i].dts_ns = i as u64;
+            d.samples[i].keyframe = i != 3;
+        }
+        assert!(d.video_keys.is_none());
+        for (ms, index) in [(400, 0), (350, 2), (0, 0), (100, 2)] {
+            let landed = d.seek(Duration::from_millis(ms)).unwrap();
+            assert_eq!(landed, d.samples[index].pts);
+            assert_eq!(d.cursor, index);
+        }
     }
 
     #[test]
