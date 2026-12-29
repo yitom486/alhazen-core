@@ -54,6 +54,8 @@ pub mod id {
     pub const CUE_TRACK_POSITIONS: u32 = 0xB7;
     pub const CUE_TRACK: u32 = 0xF7;
     pub const CUE_CLUSTER_POSITION: u32 = 0xF1;
+    pub const CUE_RELATIVE_POSITION: u32 = 0xF0;
+    pub const CUE_DURATION: u32 = 0xB2;
     pub const CLUSTER: u32 = 0x1F43_B675;
     pub const TIMESTAMP: u32 = 0xE7;
     pub const SIMPLE_BLOCK: u32 = 0xA3;
@@ -188,7 +190,10 @@ impl EbmlReader {
         if size > 8 {
             return Err(invalid("EBML unsigned int longer than 8 bytes"));
         }
-        Ok(self.read_bytes(size)?.iter().fold(0, |acc, b| (acc << 8) | *b as u64))
+        let mut bytes = [0u8; 8];
+        self.inner.read_exact(&mut bytes[8 - size as usize..])?;
+        self.pos += size;
+        Ok(u64::from_be_bytes(bytes))
     }
 
     pub fn read_float(&mut self, size: u64) -> io::Result<f64> {
@@ -218,6 +223,20 @@ impl EbmlReader {
         }
         self.pos += size;
         Ok(())
+    }
+
+    /// Run a sparse read without consuming the packet cursor. Force a real seek
+    /// on return even if a failed read left the logical position unchanged.
+    pub fn probe_at<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> io::Result<T> {
+        debug_assert!(self.seekable);
+        let pos = self.pos;
+        let sparse = self.inner.get_ref().sparse;
+        self.set_sparse(true);
+        let result = read(self);
+        self.set_sparse(sparse);
+        self.inner.seek(SeekFrom::Start(pos))?;
+        self.pos = pos;
+        Ok(result)
     }
 
     pub fn seek_to(&mut self, pos: u64) -> io::Result<()> {
