@@ -253,6 +253,16 @@ pub enum PacketStep {
     End,
 }
 
+/// A font candidate in container order. Names and MIME types are untrusted
+/// labels, not paths or font family names. Select by index, not by filename.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontAttachment {
+    pub name: String,
+    pub mime: String,
+    pub size: u64,
+    pub uid: Option<u64>,
+}
+
 pub trait Demuxer: Send {
     fn streams(&self) -> &[StreamInfo];
     /// `Ok(None)` at end of stream.
@@ -264,6 +274,29 @@ pub trait Demuxer: Send {
     /// For a selection from the full stream list, use [`SubtitleTrackInfo::for_stream_index`].
     fn subtitle_tracks(&self) -> &[SubtitleTrackInfo] {
         &[]
+    }
+    /// List embedded font candidates without consuming packets. Local, finite,
+    /// seekable Matroska readers retain at most 128 candidates (12 bytes to
+    /// 24 MiB each). The first call may probe container headers and ambiguous
+    /// files' signatures. A sequential scan can reveal a late directory.
+    /// Other readers default to no fonts. Indices are local to this reader.
+    fn font_attachments(&mut self) -> Result<&[FontAttachment]> {
+        Ok(&[])
+    }
+    /// Read a candidate by its zero-based index. Returns Ok(None) for a missing,
+    /// over-budget or unrecognized font. Matroska also caps each body at 24 MiB.
+    /// A successful read only checks the SFNT envelope. Use a font parser before
+    /// rendering. The caller owns caching and the aggregate memory budget.
+    ///
+    /// Cancellation between chunks returns an interrupted I/O error. As with
+    /// subtitle previews, discard the reader if restoring its cursor fails.
+    fn read_font_attachment(
+        &mut self,
+        _index: usize,
+        _max_bytes: usize,
+        _cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Vec<u8>>> {
+        Ok(None)
     }
     /// Consume packets up to and including the next packet with this stream ID.
     /// Shares a cursor with [`Self::next_packet`]. Use a separate reader for extraction.

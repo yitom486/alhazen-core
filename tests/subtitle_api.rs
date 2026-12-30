@@ -42,6 +42,8 @@ fn existing_demuxers_keep_their_struct_literals_and_exhaustive_matches() {
         Codec::Av1 | Codec::Vp8 | Codec::Vp9 | Codec::H264 | Codec::Hevc | Codec::ProRes | Codec::Other(_) => false,
     };
     assert!(audio && audio_codec);
+    assert!(reader.font_attachments().unwrap().is_empty());
+    assert!(reader.read_font_attachment(0, usize::MAX, &mut || false).unwrap().is_none());
     assert_eq!(reader.next_packet().unwrap().unwrap().stream, 7);
 }
 
@@ -132,6 +134,7 @@ fn inconsistent_subtitle_metadata_fails_before_the_first_read() {
     assert!(extract_track(&mut reader, 9).is_err());
     reader.tracks[0].codec = SubtitleCodec::Ass;
     assert!(alhazen_core::subtitle::ass::Track::extract(&mut reader, 9).is_err());
+    assert!(alhazen_core::subtitle::ass::Track::extract_with_raw(&mut reader, 9, Default::default(), || false).is_err());
     reader.tracks[0].codec = SubtitleCodec::Pgs;
     assert!(alhazen_core::subtitle::pgs::Track::extract(&mut reader, 9).is_err());
     reader.tracks[0].codec = SubtitleCodec::SubRip;

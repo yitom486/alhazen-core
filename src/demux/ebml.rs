@@ -1,6 +1,7 @@
 //! Minimal EBML element reader used by the Matroska demuxer.
 
 use std::io::{self, BufRead, BufReader, Read, Seek, SeekFrom};
+use std::time::{Duration, Instant};
 
 use crate::source::MediaSource;
 
@@ -54,6 +55,8 @@ pub mod id {
     pub const CUE_TRACK_POSITIONS: u32 = 0xB7;
     pub const CUE_TRACK: u32 = 0xF7;
     pub const CUE_CLUSTER_POSITION: u32 = 0xF1;
+    pub const CUE_RELATIVE_POSITION: u32 = 0xF0;
+    pub const CUE_DURATION: u32 = 0xB2;
     pub const CLUSTER: u32 = 0x1F43_B675;
     pub const CRC32: u32 = 0xBF;
     pub const VOID: u32 = 0xEC;
@@ -73,6 +76,7 @@ pub mod id {
     pub const ATTACHED_FILE: u32 = 0x61A7;
     pub const FILE_NAME: u32 = 0x466E;
     pub const FILE_MIME_TYPE: u32 = 0x4660;
+    pub const FILE_UID: u32 = 0x46AE;
     pub const FILE_DATA: u32 = 0x465C;
 }
 
@@ -86,26 +90,87 @@ pub struct Header {
 }
 
 const READ_AHEAD: usize = 64 * 1024;
+const HEADER_READ: usize = 4096;
+const SCAN_AHEAD: usize = 1024 * 1024;
 
-// Limit refills during a local filtered scan without discarding any bytes already buffered.
-// Otherwise a refill at a block header also reads most of the payload we're about to skip.
+// A file with interleaved video can require one blocking read per frame when
+// the OS doesn't coalesce the short forward skips. Sample actual refills, not
+// packet count or time between calls (which includes time spent by the caller).
+#[derive(Default)]
+struct ScanWindow {
+    samples: u8,
+    slow: u8,
+    wide_left: u8,
+}
+
+impl ScanWindow {
+    fn size(&self) -> usize {
+        if self.wide_left > 0 { SCAN_AHEAD } else { HEADER_READ }
+    }
+
+    fn observe(&mut self, elapsed: Duration) {
+        if self.wide_left > 0 {
+            self.wide_left -= 1;
+            return;
+        }
+        self.samples += 1;
+        self.slow += u8::from(elapsed >= Duration::from_micros(100));
+        if self.samples == 32 {
+            // Ignore isolated stalls. Recheck after at most 64 MiB so a slow
+            // region doesn't force the rest of a cached file through memory.
+            if self.slow >= 8 {
+                self.wide_left = 64;
+            }
+            self.samples = 0;
+            self.slow = 0;
+        }
+    }
+}
+
+enum Refill {
+    Normal,
+    Sparse,
+    Scan(ScanWindow),
+}
+
 struct Input {
     src: Box<dyn MediaSource>,
-    sparse: bool,
+    capacity: usize,
+    refill: Refill,
 }
 
 impl Read for Input {
     fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
-        if self.sparse && buf.len() == READ_AHEAD {
-            self.src.read(&mut buf[..4096])
-        } else {
-            self.src.read(buf)
+        // Preserve direct payload reads that bypass BufReader's own buffer.
+        if buf.len() != self.capacity {
+            return self.src.read(buf);
+        }
+        match &mut self.refill {
+            Refill::Normal => self.src.read(&mut buf[..READ_AHEAD]),
+            Refill::Sparse => self.src.read(&mut buf[..HEADER_READ]),
+            Refill::Scan(window) => {
+                let size = window.size();
+                let start = Instant::now();
+                let n = self.src.read(&mut buf[..size])?;
+                // Count short wide reads against the burst budget too.
+                if n == size || size == SCAN_AHEAD {
+                    window.observe(start.elapsed());
+                }
+                Ok(n)
+            }
         }
     }
 }
 
 impl Seek for Input {
     fn seek(&mut self, pos: SeekFrom) -> io::Result<u64> {
+        // BufReader has already accounted for the bytes it holds. Large
+        // gaps won't benefit from reading the intervening payloads.
+        if let Refill::Scan(window) = &mut self.refill
+            && !matches!(pos, SeekFrom::Current(n) if (0..=SCAN_AHEAD as i64 / 4).contains(&n))
+        {
+            *window = ScanWindow::default();
+        }
         self.src.seek(pos)
     }
 }
@@ -117,9 +182,17 @@ pub struct EbmlReader {
 }
 
 impl EbmlReader {
-    pub fn new(src: Box<dyn MediaSource>) -> Self {
+    pub fn new(src: Box<dyn MediaSource>, subtitles: bool) -> Self {
         let seekable = src.is_seekable();
-        Self { inner: BufReader::with_capacity(READ_AHEAD, Input { src, sparse: false }), seekable, pos: 0 }
+        // Only dedicated readers of large, finite local files reserve a larger
+        // buffer. Metadata and probes retain their original refill limits.
+        let capacity = if subtitles && src.byte_len().is_some_and(|n| n >= 16 * SCAN_AHEAD as u64) {
+            SCAN_AHEAD
+        } else {
+            READ_AHEAD
+        };
+        let inner = BufReader::with_capacity(capacity, Input { src, capacity, refill: Refill::Normal });
+        Self { inner, seekable, pos: 0 }
     }
 
     pub fn source(&self) -> &dyn MediaSource {
@@ -127,7 +200,15 @@ impl EbmlReader {
     }
 
     pub fn set_sparse(&mut self, enabled: bool) {
-        self.inner.get_mut().sparse = enabled;
+        if !enabled {
+            self.inner.get_mut().refill = Refill::Normal;
+        } else if matches!(self.inner.get_ref().refill, Refill::Normal) {
+            self.inner.get_mut().refill = if self.inner.capacity() == SCAN_AHEAD {
+                Refill::Scan(ScanWindow::default())
+            } else {
+                Refill::Sparse
+            };
+        }
     }
 
     pub fn position(&self) -> u64 {
@@ -143,10 +224,21 @@ impl EbmlReader {
         if self.inner.fill_buf()?.is_empty() {
             return Ok(None);
         }
-        let (id, _) = self.read_vint(4, true)?;
-        let (raw, len) = self.read_vint(8, false)?;
+        self.read_child_header(u64::MAX).map(Some)
+    }
+
+    /// Even a malformed header must not consume the next sibling. In
+    /// particular, a forward-only source cannot rewind over a bad size VINT.
+    #[inline]
+    pub fn read_child_header(&mut self, end: u64) -> io::Result<Header> {
+        let remaining = end.saturating_sub(self.pos);
+        if remaining < 2 {
+            return Err(invalid("truncated EBML element header"));
+        }
+        let (id, _) = self.read_vint((remaining - 1).min(4) as u32, true)?;
+        let (raw, len) = self.read_vint((end - self.pos).min(8) as u32, false)?;
         let unknown = raw == (1u64 << (7 * len)) - 1;
-        Ok(Some(Header { id: id as u32, size: (!unknown).then_some(raw), data_start: self.pos }))
+        Ok(Header { id: id as u32, size: (!unknown).then_some(raw), data_start: self.pos })
     }
 
     /// Reads a variable-length integer. IDs keep their marker bit; sizes do not.
@@ -181,16 +273,24 @@ impl EbmlReader {
             return Err(invalid("EBML element too large"));
         }
         let mut buf = vec![0u8; size as usize];
-        self.inner.read_exact(&mut buf)?;
-        self.pos += size;
+        self.read_into(&mut buf)?;
         Ok(buf)
+    }
+
+    pub fn read_into(&mut self, buf: &mut [u8]) -> io::Result<()> {
+        self.inner.read_exact(buf)?;
+        self.pos += buf.len() as u64;
+        Ok(())
     }
 
     pub fn read_uint(&mut self, size: u64) -> io::Result<u64> {
         if size > 8 {
             return Err(invalid("EBML unsigned int longer than 8 bytes"));
         }
-        Ok(self.read_bytes(size)?.iter().fold(0, |acc, b| (acc << 8) | *b as u64))
+        let mut bytes = [0u8; 8];
+        self.inner.read_exact(&mut bytes[8 - size as usize..])?;
+        self.pos += size;
+        Ok(u64::from_be_bytes(bytes))
     }
 
     pub fn read_float(&mut self, size: u64) -> io::Result<f64> {
@@ -222,6 +322,29 @@ impl EbmlReader {
         Ok(())
     }
 
+    /// Run a sparse read without consuming the packet cursor. Force a real seek
+    /// on return even if a failed read left the logical position unchanged.
+    pub fn probe_at<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> io::Result<T> {
+        debug_assert!(self.seekable);
+        let pos = self.pos;
+        // Input::seek resets adaptive scans. Restore the cursor while still
+        // in sparse mode, then put back the original scan state.
+        self.with_sparse_reads(|r| {
+            let result = read(r);
+            r.restore(pos)?;
+            Ok(result)
+        })
+    }
+
+    /// Short metadata reads interleaved with large skips should not prefetch
+    /// full payload buffers. Preserve any adaptive subtitle scan state.
+    pub fn with_sparse_reads<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
+        let saved = std::mem::replace(&mut self.inner.get_mut().refill, Refill::Sparse);
+        let result = read(self);
+        self.inner.get_mut().refill = saved;
+        result
+    }
+
     pub fn seek_to(&mut self, pos: u64) -> io::Result<()> {
         if pos == self.pos {
             return Ok(());
@@ -232,6 +355,11 @@ impl EbmlReader {
             }
             return Err(io::Error::new(io::ErrorKind::Unsupported, "source is not seekable"));
         }
+        self.restore(pos)
+    }
+
+    /// A failed seek or partial read may leave the physical cursor elsewhere.
+    pub fn restore(&mut self, pos: u64) -> io::Result<()> {
         self.inner.seek(SeekFrom::Start(pos))?;
         self.pos = pos;
         Ok(())
@@ -274,7 +402,61 @@ mod tests {
     }
 
     fn reader(bytes: &[u8]) -> EbmlReader {
-        EbmlReader::new(Box::new(Mem(Cursor::new(bytes.to_vec()))))
+        EbmlReader::new(Box::new(Mem(Cursor::new(bytes.to_vec()))), false)
+    }
+
+    #[test]
+    fn scan_rechecks_latency_after_a_bounded_burst() {
+        let mut scan = ScanWindow::default();
+        let slow = Duration::from_millis(1);
+        // One outlier per batch should never switch a hot file to streaming.
+        for i in 0..96 {
+            scan.observe(if i % 32 == 0 { slow } else { Duration::ZERO });
+            assert_eq!(scan.size(), HEADER_READ);
+        }
+        for _ in 0..32 {
+            scan.observe(slow);
+        }
+        for _ in 0..64 {
+            assert_eq!(scan.size(), SCAN_AHEAD);
+            scan.observe(slow);
+        }
+        assert_eq!(scan.size(), HEADER_READ);
+    }
+
+    #[test]
+    fn preview_is_sparse_and_restores_an_active_scan() {
+        let mut data = vec![0; 16 * SCAN_AHEAD];
+        data[123] = 1;
+        data[124] = 2;
+        data[2 * SCAN_AHEAD] = 3;
+        let mut r = EbmlReader::new(Box::new(Mem(Cursor::new(data))), true);
+        r.seek_to(123).unwrap();
+        r.set_sparse(true);
+        let Refill::Scan(scan) = &mut r.inner.get_mut().refill else { panic!() };
+        for _ in 0..32 {
+            scan.observe(Duration::from_millis(1));
+        }
+        // scan_packet sets this again on every demux step.
+        r.set_sparse(true);
+        assert_eq!(r.read_u8().unwrap(), 1);
+        assert_eq!(r.inner.buffer().len(), SCAN_AHEAD - 1);
+        r.probe_at(|r| {
+            r.seek_to((2 * SCAN_AHEAD) as u64).unwrap();
+            assert_eq!(r.read_u8().unwrap(), 3);
+            assert_eq!(r.inner.buffer().len(), HEADER_READ - 1);
+        })
+        .unwrap();
+        assert_eq!(r.position(), 124);
+        assert_eq!(r.read_u8().unwrap(), 2);
+        assert_eq!(r.inner.buffer().len(), SCAN_AHEAD - 1);
+        r.skip((2 * SCAN_AHEAD) as u64).unwrap();
+        r.read_u8().unwrap();
+        assert_eq!(r.inner.buffer().len(), HEADER_READ - 1);
+        r.set_sparse(false);
+        r.seek_to(0).unwrap();
+        r.read_u8().unwrap();
+        assert_eq!(r.inner.buffer().len(), READ_AHEAD - 1);
     }
 
     #[test]

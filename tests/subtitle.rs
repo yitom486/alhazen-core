@@ -54,6 +54,23 @@ fn parse_bytes_auto_detects_format_and_encoding() {
 }
 
 #[test]
+fn decoding_sidecars_preserves_source_text_before_parsing() {
+    use alhazen_core::subtitle::decode_text;
+    let text = "1\r\n00:00:01,000 --> 00:00:03,000\r\n<i>日本語・中文</i>\r\n";
+    let mut inputs = vec![text.as_bytes().to_vec(), format!("\u{feff}{text}").into_bytes()];
+    for bom in [true, false] {
+        let units = bom.then_some(0xfeff_u16).into_iter().chain(text.encode_utf16());
+        inputs.push(units.clone().flat_map(u16::to_le_bytes).collect());
+        inputs.push(units.flat_map(u16::to_be_bytes).collect());
+    }
+    for bytes in inputs {
+        let source = decode_text(&bytes);
+        assert_eq!(source, text);
+        assert_eq!(SubtitleTrack::parse(&source).cues(), SubtitleTrack::parse_bytes(&bytes).cues());
+    }
+}
+
+#[test]
 fn backwards_compatible_srt_api_still_works() {
     let track = SubtitleTrack::from_srt("bad\ntext\n\n00:00:01,000 --> 00:00:02,000\nok\n");
     let skipped: &[SrtError] = track.skipped();
@@ -774,3 +791,636 @@ fn mp4_default_streams_keep_their_pre_subtitle_order() {
         assert_eq!(first.id, 7);
     }
 }
+
+mod indexed_preview {
+    use super::{ebml_elem as el, ebml_uint as uint, mkv_block};
+    use alhazen_core::{
+        demux::{Demuxer, MatroskaDemuxer},
+        source::{MediaSource, MemorySource},
+        subtitle::{ScanProgress, SubtitleScan, extract_track},
+    };
+    use std::{
+        io::{self, Read, Seek, SeekFrom},
+        time::Duration as D,
+    };
+
+    // Fixed-width cluster offsets keep the size of the front index constant.
+    // A long sign overlaps two distinct blocks with identical timestamps and text.
+    fn fixture(kind: &str) -> Vec<u8> {
+        let track = |id, ty, codec: &[u8]| el(0xae, &[uint(0xd7, id), uint(0x83, ty), el(0x86, codec)].concat());
+        let tracks = el(
+            0x1654ae6b,
+            &[
+                track(1, 1, b"V_VP9"),
+                track(2, 17, b"S_TEXT/UTF8"),
+                track(3, 17, b"S_TEXT/UTF8"),
+            ]
+            .concat(),
+        );
+        let mut body = [el(0xbf, &[0; 4]), uint(0xe7, 1000)].concat();
+        let mut offsets = vec![];
+        // Two laced video frames test that pending packets survive a preview.
+        body.extend(el(0xa3, &[0x81, 0, 0, 0x84, 1, b'a', b'b']));
+        for (id, t, d, text) in [
+            (2, -100, 6000, "sign"),
+            (3, 500, 3000, "other"),
+            (2, 900, 500, "line"),
+            (2, 900, 500, "line"),
+            (2, 3000, 0, "untimed"),
+            (2, 4000, 500, "end"),
+        ] {
+            offsets.push(body.len() as u64);
+            let mut g = el(0xa1, &mkv_block(id, t, text.as_bytes()));
+            if d > 0 {
+                g.extend(uint(0x9b, d));
+            }
+            body.extend(el(0xa0, &g));
+        }
+        let cluster = el(0x1f43b675, &body);
+        let make_index = |cluster_pos: u64| {
+            let position = |id, rel: u64, d| {
+                let mut fields = uint(0xf7, id);
+                fields.extend(el(0xf1, &cluster_pos.to_be_bytes()));
+                if kind != "coarse" {
+                    fields.extend(uint(0xf0, if kind == "wrong" { offsets[1] } else { rel }));
+                }
+                if kind != "no-duration" {
+                    fields.extend(uint(0xb2, d));
+                }
+                el(0xb7, &fields)
+            };
+            let mut points = Vec::new();
+            if kind == "video" {
+                points.extend(el(0xbb, &[uint(0xb3, 1000), position(1, 0, 1000)].concat()));
+            } else if kind == "broken" {
+                points.extend([0xbb, 0x85, 0xb3, 0x88, 1, 2, 3]); // child escapes parent
+            } else if kind != "empty" {
+                for (i, t, d) in [
+                    (5, 5000, 500),
+                    (2, 1900, 500),
+                    (0, 900, 6000),
+                    (3, 1900, 500),
+                    (2, 1900, 500),
+                    (4, 4000, 300),
+                ] {
+                    if kind == "partial" && i != 0 {
+                        continue;
+                    }
+                    // CueTime after positions; multiple tracks in the same point.
+                    let fields = [position(3, offsets[1], 3000), position(2, offsets[i], d), uint(0xb3, t)].concat();
+                    points.extend(el(0xbb, &fields));
+                }
+            }
+            el(0x1c53bb6b, &points)
+        };
+        let idx = make_index(if kind == "overflow" {
+            u64::MAX
+        } else {
+            (make_index(0).len() + tracks.len()) as u64
+        });
+        [el(0x1a45dfa3, &[]), el(0x18538067, &[idx, tracks, cluster].concat())].concat()
+    }
+
+    fn sparse_fixture(video_index: bool, count: u64) -> Vec<u8> {
+        let track = |id, ty, codec: &[u8]| el(0xae, &[uint(0xd7, id), uint(0x83, ty), el(0x86, codec)].concat());
+        let mut segment = el(
+            0x1654ae6b,
+            &[track(1, 1, b"V_VP9"), track(2, 17, b"S_TEXT/UTF8")].concat(),
+        );
+        if video_index {
+            let index = |p: u64| {
+                el(
+                    0x1c53bb6b,
+                    &el(
+                        0xbb,
+                        &[
+                            uint(0xb3, 0),
+                            el(0xb7, &[uint(0xf7, 1), el(0xf1, &p.to_be_bytes())].concat()),
+                        ]
+                        .concat(),
+                    ),
+                )
+            };
+            segment.extend(index((segment.len() + index(0).len()) as u64));
+        }
+        let group = |rel, text: &[u8], span| el(0xa0, &[el(0xa1, &mkv_block(2, rel, text)), uint(0x9b, span)].concat());
+        let fake = el(
+            0x1f43b675,
+            &[uint(0xe7, 5000), group(0, b"false-positive", 2000)].concat(),
+        );
+        for i in 0..count {
+            let mut body = [el(0xbf, &[0; 4]), uint(0xe7, i * 1000)].concat();
+            if i == 0 {
+                body.extend(el(0xa3, &mkv_block(1, 0, &fake)));
+            }
+            body.extend(el(0xec, &vec![0; (i % 5) as usize * 17]));
+            if i == 3 {
+                body.extend(group(0, b"sign", 4500));
+            }
+            if i == 6 {
+                body.extend(group(-950, b"early", 250));
+            }
+            body.extend(group(0, format!("line-{i}").as_bytes(), 900));
+            segment.extend(el(0x1f43b675, &body));
+            segment.extend(el(0xec, &[]));
+        }
+        [el(0x1a45dfa3, &[]), el(0x18538067, &segment)].concat()
+    }
+
+    fn sparse_movie(video_index: bool, count: u64) -> MatroskaDemuxer {
+        let file = sparse_fixture(video_index, count);
+        MatroskaDemuxer::open_for_subtitles(Box::new(MemorySource::new(file, "vbr"))).unwrap()
+    }
+
+    #[test]
+    fn video_only_and_no_cues_cross_clusters_without_scanning_payload_magic() {
+        for video in [true, false] {
+            let mut d = sparse_movie(video, 12);
+            assert_eq!(d.has_subtitle_seek_hint(2, D::from_secs(5)), video);
+            let w = D::from_millis(5100)..D::from_millis(7060);
+            let p = d.preview_subtitles(2, w.clone(), || false).unwrap().unwrap();
+            assert_eq!(
+                p.iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+                ["sign", "line-5", "early", "line-6", "line-7"]
+            );
+            assert_eq!(
+                d.preview_subtitles(2, D::from_millis(5100)..D::from_millis(5101), || false)
+                    .unwrap()
+                    .unwrap()
+                    .len(),
+                3
+            );
+            let all = extract_track(&mut d, 2).unwrap().unwrap().track;
+            assert_eq!(
+                p,
+                all.cues()
+                    .iter()
+                    .filter(|c| c.start < w.end && c.end > w.start)
+                    .cloned()
+                    .collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn navigation_is_resumable_and_reuses_verified_anchors_after_backward_seek() {
+        let mut d = sparse_movie(false, 640);
+        let mut calls = 0;
+        let w = D::from_secs(599)..D::from_millis(599100);
+        assert!(
+            d.preview_subtitles(2, w.clone(), || {
+                calls += 1;
+                calls >= 500
+            })
+            .unwrap()
+            .is_none()
+        );
+        let mut cold = 0;
+        let a = d
+            .preview_subtitles(2, w.clone(), || {
+                cold += 1;
+                false
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(a[0].text, "line-599");
+        assert_eq!(
+            d.preview_subtitles(2, D::ZERO..D::from_millis(2), || false)
+                .unwrap()
+                .unwrap()[0]
+                .text,
+            "line-0"
+        );
+        let mut warm = 0;
+        let b = d
+            .preview_subtitles(2, w, || {
+                warm += 1;
+                false
+            })
+            .unwrap()
+            .unwrap();
+        assert_eq!(a, b);
+        assert!(warm * 5 < cold, "{warm} {cold}");
+        assert_eq!(extract_track(&mut d, 2).unwrap().unwrap().track.cues().len(), 642);
+    }
+
+    #[test]
+    fn slow_navigation_yields_without_losing_full_scan() {
+        let src = Input {
+            src: MemorySource::new(sparse_fixture(false, 70), "cold"),
+            mode: "slow",
+        };
+        let mut d = MatroskaDemuxer::open_for_subtitles(Box::new(src)).unwrap();
+        let w = D::from_secs(65)..D::from_millis(65_001);
+        assert!(d.preview_subtitles_for(2, w, D::MAX, || false).unwrap().is_none());
+        let all = extract_track(&mut d, 2).unwrap().unwrap().track;
+        assert_eq!(all.cues().len(), 72);
+        assert_eq!(all.active_at(D::from_secs(65)).next().unwrap().text, "line-65");
+    }
+
+    #[test]
+    fn unknown_size_cluster_defers_to_sequential_reader() {
+        let mut file = sparse_fixture(false, 12);
+        let pos = file.windows(4).position(|b| b == [0x1f, 0x43, 0xb6, 0x75]).unwrap() + 4;
+        assert_ne!(file[pos] & 0x80, 0);
+        file[pos] = 0xff;
+        let mut d = MatroskaDemuxer::open_for_subtitles(Box::new(MemorySource::new(file, "unknown"))).unwrap();
+        assert!(window(&mut d).is_empty());
+        let all = extract_track(&mut d, 2).unwrap().unwrap().track;
+        assert_eq!(all.cues().len(), 14);
+        assert_eq!(all.active_at(D::from_secs(2)).next().unwrap().text, "line-2");
+    }
+
+    #[test]
+    fn zero_deadline_leaves_the_reader_usable() {
+        let mut d = sparse_movie(false, 64);
+        let w = D::from_secs(45)..D::from_millis(45_001);
+        assert!(
+            d.preview_subtitles_for(2, w.clone(), D::ZERO, || false)
+                .unwrap()
+                .is_none()
+        );
+        let answer = d.preview_subtitles(2, w, || false).unwrap().unwrap();
+        assert_eq!(answer[0].text, "line-45");
+        assert_eq!(extract_track(&mut d, 2).unwrap().unwrap().track.cues().len(), 66);
+    }
+
+    #[test]
+    fn a_large_window_is_only_a_preview() {
+        let mut d = sparse_movie(false, 128);
+        let p = d.preview_subtitles(2, D::ZERO..D::MAX, || false).unwrap().unwrap();
+        assert_eq!(p.len(), 26);
+        assert_eq!(extract_track(&mut d, 2).unwrap().unwrap().track.cues().len(), 130);
+    }
+
+    fn open(kind: &str) -> MatroskaDemuxer {
+        MatroskaDemuxer::open_for_subtitles(Box::new(MemorySource::new(fixture(kind), "test"))).unwrap()
+    }
+    fn window(d: &mut MatroskaDemuxer) -> Vec<String> {
+        d.preview_subtitles(2, D::from_secs(2)..D::from_millis(2001), || false)
+            .unwrap()
+            .unwrap()
+            .into_iter()
+            .map(|v| v.text)
+            .collect()
+    }
+
+    #[test]
+    fn overlap_order_duplicates_wrong_offsets_and_cluster_fallback() {
+        for k in ["exact", "coarse", "no-duration", "wrong", "video"] {
+            let mut d = open(k);
+            assert_eq!(window(&mut d), ["sign", "line", "line"], "{k}");
+            assert_eq!(window(&mut d), ["sign", "line", "line"]);
+            let after = d
+                .preview_subtitles(2, D::from_millis(2400)..D::from_millis(2500), || false)
+                .unwrap()
+                .unwrap();
+            assert_eq!(after.len(), 1);
+            assert_eq!(after[0].text, "sign");
+            assert_eq!(after[0].start, D::from_millis(900));
+        }
+    }
+
+    #[test]
+    fn incomplete_and_damaged_indexes_preserve_authoritative_scan() {
+        for k in ["empty", "broken", "partial", "overflow", "exact"] {
+            let mut d = open(k);
+            let preview = window(&mut d);
+            if k == "partial" {
+                assert_eq!(preview, ["sign"]);
+            }
+            if matches!(k, "empty" | "broken" | "overflow") {
+                assert_eq!(preview, ["sign", "line", "line"]);
+            }
+            assert!(
+                d.preview_subtitles(2, D::from_secs(4)..D::from_millis(4050), || false)
+                    .unwrap()
+                    .unwrap()
+                    .iter()
+                    .all(|c| c.text != "untimed")
+            );
+            let track = extract_track(&mut d, 2).unwrap().unwrap().track;
+            assert_eq!(track.cues().len(), 5);
+            assert_eq!(track.cues()[3].text, "untimed");
+            assert_eq!(track.cues()[3].end, D::from_secs(5));
+            assert_eq!(track.active_at(D::from_secs(2)).count(), 3);
+        }
+    }
+
+    #[test]
+    fn cancellation_and_probing_preserve_queued_frames_and_cursor() {
+        let mut d = open("exact");
+        assert_eq!(d.next_packet().unwrap().unwrap().data, b"a");
+        let mut n = 0;
+        assert!(
+            d.preview_subtitles(2, D::ZERO..D::from_secs(6), || {
+                n += 1;
+                n >= 7
+            })
+            .unwrap()
+            .is_none()
+        );
+        assert_eq!(window(&mut d), ["sign", "line", "line"]);
+        assert_eq!(d.next_packet().unwrap().unwrap().data, b"b");
+        assert_eq!(d.next_packet().unwrap().unwrap().data, b"sign");
+        assert!(
+            d.preview_subtitles(99, D::ZERO..D::from_secs(6), || false)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+        assert!(
+            d.preview_subtitles(2, D::ZERO..D::ZERO, || false)
+                .unwrap()
+                .unwrap()
+                .is_empty()
+        );
+    }
+
+    #[test]
+    fn bounded_scans_yield_and_cancellation_is_terminal() {
+        let mut d = open("empty");
+        let mut s = SubtitleScan::new(&mut d, |t| t.id == 2).unwrap();
+        assert_eq!(s.advance_for(4096, D::ZERO, || false).unwrap(), ScanProgress::More);
+        let mut n = 0;
+        assert_eq!(
+            s.advance_for(4096, D::MAX, || {
+                n += 1;
+                n >= 8
+            })
+            .unwrap(),
+            ScanProgress::Cancelled
+        );
+        assert_eq!(s.new_cues(2).count(), 0);
+        assert!(s.advance(1).is_err());
+        assert!(s.finish().is_err());
+        let mut d = open("exact");
+        let mut s = SubtitleScan::new(&mut d, |_| true).unwrap();
+        let mut count = 0;
+        loop {
+            let state = s.advance_for(32, D::ZERO, || false).unwrap();
+            count += s.new_cues(2).count();
+            if state == ScanProgress::Complete {
+                break;
+            }
+        }
+        assert_eq!(count, 4);
+        let tracks = s.finish().unwrap();
+        assert_eq!(tracks[0].track.cues().len(), 5);
+        assert_eq!(tracks[1].track.cues().len(), 1);
+    }
+
+    struct Input {
+        src: MemorySource,
+        mode: &'static str,
+    }
+    impl Read for Input {
+        fn read(&mut self, b: &mut [u8]) -> io::Result<usize> {
+            if self.mode == "one-byte" && !b.is_empty() {
+                return self.src.read(&mut b[..1]);
+            }
+            self.src.read(b)
+        }
+    }
+    impl Seek for Input {
+        fn seek(&mut self, p: SeekFrom) -> io::Result<u64> {
+            if self.mode == "slow" {
+                std::thread::sleep(D::from_millis(3));
+            }
+            if self.mode == "fail-seek" {
+                return Err(io::Error::other("seek failed"));
+            }
+            if self.mode == "stream" {
+                panic!("non-seekable input was probed");
+            }
+            self.src.seek(p)
+        }
+    }
+    impl MediaSource for Input {
+        fn byte_len(&self) -> Option<u64> {
+            if self.mode == "unknown" {
+                None
+            } else {
+                self.src.byte_len()
+            }
+        }
+        fn is_seekable(&self) -> bool {
+            self.mode != "stream"
+        }
+        fn is_live(&self) -> bool {
+            self.mode == "live"
+        }
+        fn is_local(&self) -> bool {
+            self.mode != "remote"
+        }
+        fn description(&self) -> String {
+            self.mode.to_owned()
+        }
+    }
+
+    #[test]
+    fn opt_in_is_local_and_requires_known_length_and_seekability() {
+        for mode in ["remote", "unknown", "stream", "live", "legacy"] {
+            let src = Box::new(Input {
+                src: MemorySource::new(fixture("exact"), "test"),
+                mode,
+            });
+            let mut d = if mode == "legacy" {
+                MatroskaDemuxer::open(src)
+            } else {
+                MatroskaDemuxer::open_for_subtitles(src)
+            }
+            .unwrap();
+            assert!(window(&mut d).is_empty());
+            assert_eq!(extract_track(&mut d, 2).unwrap().unwrap().track.cues().len(), 5);
+        }
+    }
+
+    #[test]
+    fn simple_block_uses_track_default_and_nonstandard_scale() {
+        let info = el(0x1549a966, &uint(0x2ad7b1, 2_000_000));
+        let tracks = el(
+            0x1654ae6b,
+            &el(
+                0xae,
+                &[
+                    uint(0xd7, 130),
+                    uint(0x83, 17),
+                    el(0x86, b"S_TEXT/UTF8"),
+                    uint(0x23e383, 500_000_000),
+                ]
+                .concat(),
+            ),
+        );
+        let ts = uint(0xe7, 500);
+        // Track 130 encoded as a two-byte VINT, relative time -10 ticks.
+        let block = el(0xa3, b"\x40\x82\xff\xf6\x80scaled");
+        let index = |pos: u64| {
+            el(
+                0x1c53bb6b,
+                &el(
+                    0xbb,
+                    &[
+                        uint(0xb3, 490),
+                        el(
+                            0xb7,
+                            &[
+                                uint(0xf7, 130),
+                                el(0xf1, &pos.to_be_bytes()),
+                                uint(0xf0, ts.len() as u64),
+                            ]
+                            .concat(),
+                        ),
+                    ]
+                    .concat(),
+                ),
+            )
+        };
+        let offset = (info.len() + tracks.len() + index(0).len()) as u64;
+        let data = [
+            el(0x1a45dfa3, &[]),
+            el(
+                0x18538067,
+                &[info, tracks, index(offset), el(0x1f43b675, &[ts, block].concat())].concat(),
+            ),
+        ]
+        .concat();
+        let mut d = MatroskaDemuxer::open_for_subtitles(Box::new(MemorySource::new(data, "scaled"))).unwrap();
+        let preview = d
+            .preview_subtitles(130, D::from_secs(1)..D::from_secs(2), || false)
+            .unwrap()
+            .unwrap();
+        assert_eq!(preview.len(), 1);
+        assert_eq!(
+            (preview[0].start, preview[0].end),
+            (D::from_millis(980), D::from_millis(1480))
+        );
+        assert_eq!(preview, extract_track(&mut d, 130).unwrap().unwrap().track.cues());
+    }
+
+    #[test]
+    fn failed_cursor_restoration_is_a_hard_error() {
+        let src = Box::new(Input {
+            src: MemorySource::new(fixture("exact"), "restore"),
+            mode: "fail-seek",
+        });
+        let mut d = MatroskaDemuxer::open_for_subtitles(src).unwrap();
+        assert!(
+            d.preview_subtitles(2, D::from_secs(2)..D::from_secs(3), || false)
+                .is_err()
+        );
+    }
+
+    fn one_track(track: u64, ts: u64, blocks: &[u8]) -> Vec<u8> {
+        let entry = el(
+            0xae,
+            &[uint(0xd7, track), uint(0x83, 17), el(0x86, b"S_TEXT/UTF8")].concat(),
+        );
+        let cluster = el(0x1f43b675, &[uint(0xe7, ts), blocks.to_vec()].concat());
+        let segment = el(0x18538067, &[el(0x1654ae6b, &entry), cluster].concat());
+        [el(0x1a45dfa3, &[]), segment].concat()
+    }
+
+    fn timed(block: &[u8]) -> Vec<u8> {
+        el(0xa0, &[uint(0x9b, 500), el(0xa1, block)].concat())
+    }
+
+    #[test]
+    fn a_wide_track_number_never_aliases_a_selected_track() {
+        // Five-byte EBML VINT for 2^32 + 1. It must not become track 1.
+        let alien = timed(b"\x09\x00\x00\x00\x01\x00\x00\x80other");
+        let valid = timed(&mkv_block(1, 0, b"selected"));
+        let bytes = one_track(1, 500, &[alien, valid].concat());
+        for open in [MatroskaDemuxer::open, MatroskaDemuxer::open_for_subtitles] {
+            let mut d = open(Box::new(MemorySource::new(bytes.clone(), "wide"))).unwrap();
+            let track = extract_track(&mut d, 1).unwrap().unwrap().track;
+            assert_eq!(
+                track.cues().iter().map(|c| c.text.as_str()).collect::<Vec<_>>(),
+                ["selected"]
+            );
+        }
+    }
+
+    #[test]
+    fn unrepresentable_track_descriptors_fail_before_selection() {
+        let bytes = one_track(1 + (1_u64 << 32), 500, &timed(&mkv_block(1, 0, b"other")));
+        assert!(MatroskaDemuxer::open(Box::new(MemorySource::new(bytes, "wide"))).is_err());
+    }
+
+    #[test]
+    fn out_of_range_timestamps_do_not_wrap_into_the_opening_scene() {
+        for ts in [i64::MAX as u64, u64::MAX] {
+            let bytes = one_track(1, ts, &timed(&mkv_block(1, 1, b"late")));
+            let mut d = MatroskaDemuxer::open(Box::new(MemorySource::new(bytes, "time"))).unwrap();
+            let track = extract_track(&mut d, 1).unwrap().unwrap().track;
+            assert!(track.active_at(D::ZERO).next().is_none());
+        }
+    }
+
+    #[test]
+    fn one_byte_reads_match_full_text_at_half_open_boundaries() {
+        let bytes = super::synthetic_mkv_with_subtitles();
+        for id in [1, 2] {
+            let mut baseline = MatroskaDemuxer::open(Box::new(MemorySource::new(bytes.clone(), "reference"))).unwrap();
+            let expected = extract_track(&mut baseline, id).unwrap().unwrap().track;
+            assert_eq!(expected.cues().len(), 1);
+            let cue = &expected.cues()[0];
+            let src = Input {
+                src: MemorySource::new(bytes.clone(), "short"),
+                mode: "one-byte",
+            };
+            let mut d = MatroskaDemuxer::open_for_subtitles(Box::new(src)).unwrap();
+            let ns = D::from_nanos(1);
+            for pos in [cue.start - ns, cue.start, cue.end - ns, cue.end, cue.start] {
+                let preview = d.preview_subtitles(id, pos..pos + ns, || false).unwrap().unwrap();
+                assert_eq!(preview, expected.active_at(pos).cloned().collect::<Vec<_>>());
+            }
+            for other in [3, 99] {
+                assert!(
+                    d.preview_subtitles(other, D::ZERO..D::from_secs(5), || false)
+                        .unwrap()
+                        .unwrap()
+                        .is_empty()
+                );
+            }
+            assert_eq!(
+                extract_track(&mut d, id).unwrap().unwrap().track.cues(),
+                expected.cues()
+            );
+        }
+    }
+
+    #[test]
+    fn cancellation_at_eof_hides_the_last_batch_and_allows_reopening() {
+        let mut reader = open("exact");
+        let mut scan = SubtitleScan::new(&mut reader, |t| t.id == 2).unwrap();
+        let mut units = 0;
+        while !scan.advance(1).unwrap() {
+            units += 1;
+        }
+        let mut reader = open("exact");
+        let mut scan = SubtitleScan::new(&mut reader, |t| t.id == 2).unwrap();
+        let mut polls = 0;
+        let outcome = scan
+            .advance_for(units + 1, D::MAX, || {
+                polls += 1;
+                polls == units + 2
+            })
+            .unwrap();
+        assert_eq!(outcome, ScanProgress::Cancelled);
+        assert_eq!(scan.new_cues(2).count(), 0);
+        assert!(scan.finish().is_err());
+        assert_eq!(
+            extract_track(&mut open("exact"), 2)
+                .unwrap()
+                .unwrap()
+                .track
+                .cues()
+                .len(),
+            5
+        );
+    }
+}
+
+#[path = "subtitle/assets.rs"]
+mod assets;

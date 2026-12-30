@@ -4,10 +4,15 @@ use std::collections::{HashMap, VecDeque};
 use std::time::Duration;
 
 use super::ebml::{EbmlReader, Header, id};
-use super::metadata::{CoverPick, Field, MAX_PICTURE, MAX_TEXT};
+use super::metadata::{CoverPick, Field, MAX_TEXT};
+use super::FontAttachment;
 use super::{Codec, Demuxer, Metadata, Packet, PacketStep, StreamInfo, StreamKind, SubtitleCodec, SubtitleTrackInfo, TimedPacket};
 use crate::source::MediaSource;
 use crate::{Error, Result};
+
+mod attachments;
+mod preview;
+use preview::PreviewIndex;
 
 const TRACK_TYPE_VIDEO: u64 = 1;
 const TRACK_TYPE_AUDIO: u64 = 2;
@@ -26,6 +31,7 @@ pub struct MatroskaDemuxer {
     cues: Vec<(u64, u64)>,
     /// Monotone (keyframe ticks, cluster offset) pairs built lazily for files without Cues.
     seek_points: Vec<(u64, u64)>,
+    preview: Option<PreviewIndex>,
     cluster_ts: u64,
     /// After a seek, drop video packets until the first keyframe.
     need_keyframe: bool,
@@ -35,6 +41,7 @@ pub struct MatroskaDemuxer {
     /// Per-track DefaultDuration, used to timestamp laced frames after the first.
     default_durations: HashMap<u32, Duration>,
     metadata: Option<Metadata>,
+    fonts: attachments::Catalog,
 }
 
 /// Where SeekHead says the elements that may follow the clusters are (relative to the segment).
@@ -43,11 +50,24 @@ struct SeekTargets {
     cues: Option<u64>,
     tags: Option<u64>,
     attachments: Option<u64>,
+    secondary: Option<u64>,
 }
 
 impl MatroskaDemuxer {
     pub fn open(src: Box<dyn MediaSource>) -> Result<Self> {
-        let mut r = EbmlReader::new(src);
+        Self::open_impl(src, false)
+    }
+
+    /// Open a dedicated subtitle reader, retaining bounded per-track hints for
+    /// [`Self::preview_subtitles`]. Sequential extraction still works without Cues.
+    /// Live, remote, non-seekable and lengthless sources use the normal reader.
+    pub fn open_for_subtitles(src: Box<dyn MediaSource>) -> Result<Self> {
+        let enabled = src.is_local() && src.is_seekable() && !src.is_live() && src.byte_len().is_some();
+        Self::open_impl(src, enabled)
+    }
+
+    fn open_impl(src: Box<dyn MediaSource>, preview: bool) -> Result<Self> {
+        let mut r = EbmlReader::new(src, preview);
         let ebml = r.read_header()?.ok_or_else(|| demux("empty file"))?;
         if ebml.id != id::EBML {
             return Err(Error::UnsupportedContainer);
@@ -63,16 +83,19 @@ impl MatroskaDemuxer {
             subtitles: Vec::new(),
             scale_ns: 1_000_000,
             segment_start: segment.data_start,
-            segment_end: segment.size.map(|size| segment.data_start + size),
+            segment_end: segment.size.map(|n| segment.data_start.checked_add(n)
+                .ok_or_else(|| demux("Segment end overflow"))).transpose()?,
             first_cluster: 0,
             cues: Vec::new(),
             seek_points: Vec::new(),
+            preview: preview.then(PreviewIndex::default),
             cluster_ts: 0,
             need_keyframe: false,
             video_track: None,
             pending: VecDeque::new(),
             default_durations: HashMap::new(),
             metadata: None,
+            fonts: Default::default(),
         };
         let mut seek = SeekTargets::default();
         let mut duration_ticks = None;
@@ -83,7 +106,17 @@ impl MatroskaDemuxer {
             let h = d.r.read_header()?.ok_or_else(|| demux("no Cluster found"))?;
             match h.id {
                 id::SEEK_HEAD => {
-                    let s = d.parse_seek_head(h)?;
+                    let end = end_of(h, d.segment_end.unwrap_or(u64::MAX))?;
+                    let mut budget = attachments::MAX_HEADERS;
+                    let s = match attachments::seek_targets(&mut d.r, h, &mut budget) {
+                        Ok(s) => s,
+                        Err(e) => {
+                            log::warn!("matroska: ignoring bad SeekHead: {e}");
+                            d.r.seek_to(end)?;
+                            continue;
+                        }
+                    };
+                    d.fonts.secondary = s.secondary.or(d.fonts.secondary);
                     seek.cues = s.cues.or(seek.cues);
                     seek.tags = s.tags.or(seek.tags);
                     seek.attachments = s.attachments.or(seek.attachments);
@@ -98,14 +131,15 @@ impl MatroskaDemuxer {
                     have_tags = true;
                 }
                 id::ATTACHMENTS => {
-                    if let Err(e) = d.parse_attachments(h, &mut covers) {
+                    let end = end_of(h, d.segment_end.unwrap_or(u64::MAX))?;
+                    if let Err(e) = d.fonts.parse(&mut d.r, h, Some(&mut covers)) {
                         log::warn!("matroska: attachments not read: {e}");
-                        d.r.seek_to(h.data_start + known(h)?)?;
+                        d.r.seek_to(end)?;
                     }
                     have_attachments = true;
                 }
                 id::TRACKS => d.parse_tracks(h)?,
-                id::CUES => d.parse_cues(h)?,
+                id::CUES => d.read_cues(h)?,
                 id::CLUSTER => {
                     d.first_cluster = start;
                     break;
@@ -126,34 +160,55 @@ impl MatroskaDemuxer {
             && let Some(rel) = seek.cues
         {
             // Cues usually sit after the clusters; read them, then come back.
-            d.r.seek_to(d.segment_start + rel)?;
-            if let Some(h) = d.r.read_header()?
-                && h.id == id::CUES
-            {
-                d.parse_cues(h)?;
+            let load = (|| -> Result<()> {
+                let pos = d.segment_start.checked_add(rel).ok_or_else(|| demux("Cues position overflow"))?;
+                if d.r.source().byte_len().is_some_and(|len| pos >= len) {
+                    return Ok(());
+                }
+                d.r.seek_to(pos)?;
+                if let Some(h) = d.r.read_header()? && h.id == id::CUES {
+                    d.read_cues(h)?;
+                }
+                Ok(())
+            })();
+            if let Err(e) = load {
+                if d.preview.is_none() {
+                    return Err(e);
+                }
+                log::warn!("matroska: ignoring unreadable Cues target: {e}");
             }
-            d.r.seek_to(d.first_cluster)?;
+            d.r.restore(d.first_cluster)?;
         }
         if d.r.is_seekable() {
             // Tags and attachments written after the clusters (ffmpeg puts its Tags there).
-            let mut moved = false;
             for (rel, want, done) in [(seek.tags, id::TAGS, have_tags), (seek.attachments, id::ATTACHMENTS, have_attachments)] {
                 let Some(rel) = rel.filter(|_| !done) else { continue };
-                d.r.seek_to(d.segment_start + rel)?;
-                moved = true;
-                let read = match d.r.read_header() {
-                    Ok(Some(h)) if h.id == want && want == id::TAGS => d.parse_tags(h, &mut meta),
-                    Ok(Some(h)) if h.id == want => d.parse_attachments(h, &mut covers),
-                    Ok(_) => Ok(()),
-                    Err(e) => Err(e.into()),
-                };
+                let Some(pos) = d.segment_start.checked_add(rel) else { continue };
+                let limit = d.segment_end.unwrap_or(u64::MAX).min(d.r.source().byte_len().unwrap_or(u64::MAX));
+                if pos >= limit {
+                    continue;
+                }
+                let read = (|| -> Result<()> {
+                    d.r.seek_to(pos)?;
+                    if let Some(h) = d.r.read_header()? && h.id == want {
+                        end_of(h, limit)?;
+                        if want == id::TAGS {
+                            d.parse_tags(h, &mut meta)?;
+                        } else {
+                            d.fonts.parse(&mut d.r, h, Some(&mut covers))?;
+                        }
+                    }
+                    Ok(())
+                })();
                 if let Err(e) = read {
                     log::warn!("matroska: tags or attachments not read: {e}");
                 }
+                // A failed optional seek may have changed the physical cursor.
+                d.r.restore(d.first_cluster)?;
             }
-            if moved {
-                d.r.seek_to(d.first_cluster)?;
-            }
+        }
+        if let Some(index) = &mut d.preview {
+            index.prepare(&d.subtitles);
         }
         // Tags win over the segment title.
         if let Some(title) = segment_title {
@@ -162,35 +217,6 @@ impl MatroskaDemuxer {
         covers.finish(&mut meta);
         d.metadata = (!meta.is_empty()).then_some(meta);
         Ok(d)
-    }
-
-    fn parse_seek_head(&mut self, h: Header) -> Result<SeekTargets> {
-        let mut found = SeekTargets::default();
-        let end = h.data_start + known(h)?;
-        while self.r.position() < end {
-            let seek = self.header()?;
-            if seek.id != id::SEEK {
-                self.r.skip(known(seek)?)?;
-                continue;
-            }
-            let seek_end = seek.data_start + known(seek)?;
-            let (mut target, mut pos) = (None, None);
-            while self.r.position() < seek_end {
-                let c = self.header()?;
-                match c.id {
-                    id::SEEK_ID => target = Some(self.r.read_uint(known(c)?)?),
-                    id::SEEK_POSITION => pos = Some(self.r.read_uint(known(c)?)?),
-                    _ => self.r.skip(known(c)?)?,
-                }
-            }
-            match target.map(|t| t as u32) {
-                Some(id::CUES) => found.cues = pos,
-                Some(id::TAGS) => found.tags = pos,
-                Some(id::ATTACHMENTS) => found.attachments = pos,
-                _ => {}
-            }
-        }
-        Ok(found)
     }
 
     /// `Tags`: every `SimpleTag` name/value at the top level of each `Tag` (targets are ignored).
@@ -238,44 +264,6 @@ impl MatroskaDemuxer {
         Ok(())
     }
 
-    /// `Attachments`: images; one named `cover.*` is the front cover.
-    fn parse_attachments(&mut self, h: Header, covers: &mut CoverPick) -> Result<()> {
-        let end = h.data_start + known(h)?;
-        while self.r.position() < end {
-            let f = self.header()?;
-            if f.id != id::ATTACHED_FILE {
-                self.r.skip(known(f)?)?;
-                continue;
-            }
-            let file_end = f.data_start + known(f)?;
-            let (mut name, mut mime, mut data) = (String::new(), String::new(), None);
-            while self.r.position() < file_end {
-                let c = self.header()?;
-                let size = known(c)?;
-                match c.id {
-                    id::FILE_NAME if size <= 1024 => name = self.r.read_string(size)?,
-                    id::FILE_MIME_TYPE if size <= 256 => mime = self.r.read_string(size)?,
-                    // Only images: other attachments (often fonts, tens of MB) are skipped unread.
-                    // FileName and FileMediaType come before FileData.
-                    id::FILE_DATA
-                        if size as usize <= MAX_PICTURE
-                            && (mime.starts_with("image/") || name.to_ascii_lowercase().starts_with("cover")) =>
-                    {
-                        data = Some(self.r.read_bytes(size)?)
-                    }
-                    _ => self.r.skip(size)?,
-                }
-            }
-            let lower = name.to_ascii_lowercase();
-            if let Some(data) = data
-                && (mime.starts_with("image/") || lower.starts_with("cover"))
-            {
-                covers.offer(lower.starts_with("cover.") || lower.starts_with("cover_"), &mime, &data);
-            }
-        }
-        Ok(())
-    }
-
     fn parse_info(&mut self, h: Header, title: &mut Option<String>) -> Result<Option<f64>> {
         let mut duration = None;
         let end = h.data_start + known(h)?;
@@ -313,7 +301,10 @@ impl MatroskaDemuxer {
                 let c = self.header()?;
                 let size = known(c)?;
                 match c.id {
-                    id::TRACK_NUMBER => info.id = self.r.read_uint(size)? as u32,
+                    id::TRACK_NUMBER => {
+                        info.id = u32::try_from(self.r.read_uint(size)?)
+                            .map_err(|_| demux("TrackNumber exceeds the stream ID range"))?;
+                    }
                     id::TRACK_TYPE => track_type = self.r.read_uint(size)?,
                     id::CODEC_ID => codec_id = self.r.read_string(size)?,
                     id::CODEC_PRIVATE => info.extradata = Some(self.r.read_bytes(size)?),
@@ -465,44 +456,81 @@ impl MatroskaDemuxer {
         Ok(())
     }
 
-    fn parse_cues(&mut self, h: Header) -> Result<()> {
-        let end = h.data_start + known(h)?;
+    // A bad optional index must not prevent sequential subtitle extraction.
+    // A corrupt outer boundary cannot be skipped safely.
+    fn read_cues(&mut self, h: Header) -> Result<()> {
+        let end = end_of(h, self.segment_end.unwrap_or(u64::MAX))?;
+        if let Err(e) = self.parse_cues(end) {
+            let Some(index) = &mut self.preview else { return Err(e) };
+            log::warn!("matroska: dropping invalid Cues: {e}");
+            self.cues.clear();
+            *index = PreviewIndex::default();
+            self.r.seek_to(end)?;
+        }
+        Ok(())
+    }
+
+    fn parse_cues(&mut self, end: u64) -> Result<()> {
         let video = self.video_track.map(u64::from);
+        let mut hints = Vec::new();
+        let mut budget = self.preview.as_ref().map_or(0, PreviewIndex::remaining);
         while self.r.position() < end {
             let point = self.header()?;
+            let point_end = end_of(point, end)?;
             if point.id != id::CUE_POINT {
                 self.r.skip(known(point)?)?;
                 continue;
             }
-            let point_end = point.data_start + known(point)?;
+            hints.clear();
             let mut time = None;
-            let mut positions = Vec::new();
+            let mut video_pos = None;
             while self.r.position() < point_end {
                 let c = self.header()?;
+                let child_end = end_of(c, point_end)?;
                 match c.id {
                     id::CUE_TIME => time = Some(self.r.read_uint(known(c)?)?),
                     id::CUE_TRACK_POSITIONS => {
-                        let tp_end = c.data_start + known(c)?;
                         let (mut track, mut pos) = (None, None);
-                        while self.r.position() < tp_end {
+                        let (mut relative, mut duration) = (None, None);
+                        while self.r.position() < child_end {
                             let t = self.header()?;
+                            end_of(t, child_end)?;
                             match t.id {
                                 id::CUE_TRACK => track = Some(self.r.read_uint(known(t)?)?),
                                 id::CUE_CLUSTER_POSITION => pos = Some(self.r.read_uint(known(t)?)?),
+                                id::CUE_RELATIVE_POSITION if budget > 0 => {
+                                    relative = Some(self.r.read_uint(known(t)?)?)
+                                }
+                                id::CUE_DURATION if budget > 0 => duration = Some(self.r.read_uint(known(t)?)?),
                                 _ => self.r.skip(known(t)?)?,
                             }
                         }
-                        if let Some(pos) = pos
-                            && (video.is_none() || track == video)
+                        let Some(cluster) = pos.and_then(|p| self.segment_start.checked_add(p)) else {
+                            continue;
+                        };
+                        if video_pos.is_none() && (video.is_none() || track == video) {
+                            video_pos = Some(cluster);
+                        }
+                        if budget > 0
+                            && let Some(id) = track.and_then(|v| u32::try_from(v).ok())
+                            && (self.streams.is_empty() || self.subtitles.iter().any(|s| s.id == id && s.is_text()))
                         {
-                            positions.push(pos);
+                            hints.push((id, cluster, relative, duration));
+                            budget -= 1;
                         }
                     }
                     _ => self.r.skip(known(c)?)?,
                 }
             }
-            if let (Some(time), Some(pos)) = (time, positions.first()) {
-                self.cues.push((time, self.segment_start + pos));
+            if let Some(time) = time {
+                if let Some(pos) = video_pos {
+                    self.cues.push((time, pos));
+                }
+                if let Some(index) = &mut self.preview {
+                    for &(id, cluster, relative, duration) in &hints {
+                        index.add(id, time, cluster, relative, duration);
+                    }
+                }
             }
         }
         self.cues.sort_unstable();
@@ -513,8 +541,8 @@ impl MatroskaDemuxer {
         self.r.read_header()?.ok_or_else(|| demux("unexpected end of file"))
     }
 
-    fn ticks_to_duration(&self, ticks: i64) -> Duration {
-        Duration::from_nanos((ticks.max(0) as u64).saturating_mul(self.scale_ns))
+    fn ticks_to_duration(&self, ticks: u64) -> Duration {
+        Duration::from_nanos(ticks.saturating_mul(self.scale_ns))
     }
 
     /// Parses a (Simple)Block into packets (several when laced), queued in `pending`.
@@ -526,7 +554,7 @@ impl MatroskaDemuxer {
         }
         let rel = i16::from_be_bytes([data[n], data[n + 1]]);
         let flags = data[n + 2];
-        let track = track as u32;
+        let Ok(track) = u32::try_from(track) else { return };
         if !self.streams.iter().any(|s| s.id == track) {
             return;
         }
@@ -537,7 +565,7 @@ impl MatroskaDemuxer {
             }
             self.need_keyframe = false;
         }
-        let pts = self.ticks_to_duration(self.cluster_ts as i64 + rel as i64);
+        let pts = self.ticks_to_duration(self.cluster_ts.saturating_add_signed(i64::from(rel)));
         let default_dur = self.default_durations.get(&track).copied();
         let lacing = (flags >> 1) & 0b11;
         if lacing == 0 {
@@ -570,9 +598,10 @@ impl MatroskaDemuxer {
         if let Some(wanted) = wanted
             && self.r.source().byte_len().is_some_and(|len| size <= len.saturating_sub(h.data_start))
             && let Some((track, _)) = slice_vint(self.r.peek(size)?)
-            && !wanted(track as u32)
+            && let Ok(track) = u32::try_from(track)
+            && !wanted(track)
             // After a seek, queue_block must see the first video keyframe even if filtered out.
-            && !(self.need_keyframe && self.video_track == Some(track as u32))
+            && !(self.need_keyframe && self.video_track == Some(track))
         {
             self.r.skip(size)?;
             return Ok(None);
@@ -595,6 +624,11 @@ impl MatroskaDemuxer {
             // Descend into clusters without skipping them.
             id::CLUSTER => {}
             id::TIMESTAMP => self.cluster_ts = self.r.read_uint(known(h)?)?,
+            id::ATTACHMENTS => {
+                // An unindexed attachment section may lie beyond the probe budget.
+                self.fonts.note(h);
+                self.r.skip(known(h)?)?;
+            }
             id::SIMPLE_BLOCK => {
                 if let Some(data) = self.read_block(h, skip)? {
                     self.queue_block(data, None, None);
@@ -616,7 +650,7 @@ impl MatroskaDemuxer {
                     }
                 }
                 if let Some(data) = block {
-                    let dur = block_duration.map(|t| self.ticks_to_duration(t as i64));
+                    let dur = block_duration.map(|t| self.ticks_to_duration(t));
                     self.queue_block(data, Some(!has_reference), dur);
                 }
             }
@@ -633,6 +667,22 @@ impl Demuxer for MatroskaDemuxer {
 
     fn subtitle_tracks(&self) -> &[SubtitleTrackInfo] {
         &self.subtitles
+    }
+
+    fn font_attachments(&mut self) -> Result<&[FontAttachment]> {
+        self.list_fonts(&mut || false)
+    }
+
+    fn read_font_attachment(
+        &mut self,
+        index: usize,
+        max_bytes: usize,
+        cancelled: &mut dyn FnMut() -> bool,
+    ) -> Result<Option<Vec<u8>>> {
+        attachments::check(cancelled)?;
+        self.list_fonts(cancelled)?;
+        attachments::check(cancelled)?;
+        self.fonts.read(&mut self.r, index, max_bytes, cancelled)
     }
 
     fn metadata(&self) -> Option<&Metadata> {
@@ -683,11 +733,15 @@ impl Demuxer for MatroskaDemuxer {
         self.pending.clear();
         self.cluster_ts = ts;
         self.need_keyframe = true;
-        Ok(self.ticks_to_duration(ts as i64))
+        Ok(self.ticks_to_duration(ts))
     }
 }
 
 impl MatroskaDemuxer {
+    fn list_fonts(&mut self, cancelled: &mut dyn FnMut() -> bool) -> Result<&[FontAttachment]> {
+        self.fonts.list(&mut self.r, self.segment_start, self.first_cluster, self.segment_end, cancelled)
+    }
+
     /// No Cues: retain verified random access points, never just cluster boundaries.
     /// Resume from the last known keyframe when extending the index. This also
     /// lets a seek interrupted by an error retry without trusting partial data.
@@ -768,7 +822,7 @@ impl MatroskaDemuxer {
         let block_head = |head: &[u8]| {
             let (track, n) = slice_vint(head)?;
             let rel = i16::from_be_bytes([*head.get(n)?, *head.get(n + 1)?]);
-            Some((track as u32, rel, head.get(n + 2).copied()))
+            Some((u32::try_from(track).ok()?, rel, head.get(n + 2).copied()))
         };
         while self.r.position() < end {
             let (id, size) = self.seek_child(end)?;
@@ -815,6 +869,13 @@ impl MatroskaDemuxer {
         }
         Ok(None)
     }
+}
+
+fn end_of(h: Header, parent: u64) -> Result<u64> {
+    h.data_start
+        .checked_add(known(h)?)
+        .filter(|&v| v <= parent)
+        .ok_or_else(|| demux("element outside parent"))
 }
 
 fn known(h: Header) -> Result<u64> {

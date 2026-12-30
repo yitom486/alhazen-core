@@ -2,7 +2,7 @@
 //! The caller owns the reader and decides when to stop, resume, or publish results.
 
 use std::collections::{HashMap, HashSet};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use super::packet::{decode_packet, decode_until};
 use super::{SubtitleCue, SubtitleFormat, SubtitleTrack};
@@ -180,6 +180,18 @@ enum State {
     Reading,
     End,
     Failed,
+    Cancelled,
+}
+
+/// Outcome of a cooperative, time-limited [`SubtitleScan::advance_for`] call.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ScanProgress {
+    /// More input remains. Consume the batch with [`SubtitleScan::new_cues`].
+    More,
+    /// The final batch is available. Call [`SubtitleScan::finish`] for the complete tracks.
+    Complete,
+    /// The caller requested cancellation. Discard the scan without publishing its batch.
+    Cancelled,
 }
 
 impl<'a> SubtitleScan<'a> {
@@ -224,6 +236,41 @@ impl<'a> SubtitleScan<'a> {
     /// when complete. Zero steps only checks the status. Each step can block on I/O.
     /// After an error discard the scan: a partial track cannot be finished.
     pub fn advance(&mut self, steps: usize) -> Result<bool> {
+        self.advance_inner(steps, |_| false)
+    }
+
+    /// Yield after at most `steps` units or approximately `budget`, whichever
+    /// comes first. Positive steps allow one unit even for a zero budget.
+    /// A single demux call may block. Check cancellation between units and
+    /// before handing a batch to the caller, including the last batch.
+    /// Cancellation is terminal and prevents finishing a partial scan.
+    pub fn advance_for(
+        &mut self,
+        steps: usize,
+        budget: Duration,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<ScanProgress> {
+        if matches!(self.state, State::Cancelled) {
+            return Ok(ScanProgress::Cancelled);
+        }
+        let start = Instant::now();
+        let mut stop = false;
+        let done = self.advance_inner(steps, |i| {
+            stop = cancelled();
+            stop || (i != 0 && start.elapsed() >= budget)
+        })?;
+        if stop || cancelled() {
+            self.state = State::Cancelled;
+            return Ok(ScanProgress::Cancelled);
+        }
+        Ok(if done {
+            ScanProgress::Complete
+        } else {
+            ScanProgress::More
+        })
+    }
+
+    fn advance_inner(&mut self, steps: usize, mut yield_now: impl FnMut(usize) -> bool) -> Result<bool> {
         if steps != 0 {
             for track in &mut self.tracks {
                 track.batch_start = track.cues.len();
@@ -231,6 +278,7 @@ impl<'a> SubtitleScan<'a> {
         }
         match self.state {
             State::End => return Ok(true),
+            State::Cancelled => return Err(Error::Demux("subtitle scan cancelled".into())),
             State::Failed => return Err(Error::Demux("subtitle scan already failed".into())),
             State::Reading if steps == 0 => return Ok(false),
             State::Reading => {}
@@ -241,7 +289,10 @@ impl<'a> SubtitleScan<'a> {
             Some(wanted) => id == wanted,
             None => ids.contains_key(&id),
         };
-        for _ in 0..steps {
+        for i in 0..steps {
+            if yield_now(i) {
+                break;
+            }
             match self.demuxer.scan_packet(&accepts) {
                 Ok(PacketStep::Skipped) => {}
                 Ok(PacketStep::Packet(sample)) => {
@@ -266,7 +317,7 @@ impl<'a> SubtitleScan<'a> {
     /// packet order and may overlap. Missing end times are resolved only by [`Self::finish`].
     pub fn new_cues(&self, track_id: u32) -> impl Iterator<Item = &SubtitleCue> {
         let cues = match self.text_by_stream.get(&track_id) {
-            Some(&index) if !matches!(self.state, State::Failed) => {
+            Some(&index) if !matches!(self.state, State::Failed | State::Cancelled) => {
                 let track = &self.tracks[index];
                 &track.cues[track.batch_start..]
             }

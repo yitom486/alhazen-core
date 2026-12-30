@@ -1,8 +1,9 @@
 use std::time::Duration;
 
+use super::raw::{Capture, Extraction, RawLimits};
 use super::style::{Margins, Style, Styles, alignment, positive};
 use super::{Fields, decode_block, drawing_scale, parse_events, tags};
-use crate::demux::{Demuxer, SubtitleCodec, TimedPacket};
+use crate::demux::{Demuxer, PacketStep, SubtitleCodec};
 use crate::subtitle::extract::{resolve_durations, subtitle_stream};
 use crate::subtitle::{SubtitleCue, SubtitleError, SubtitleFormat, SubtitleTrack, decode_text};
 use crate::Result;
@@ -71,27 +72,103 @@ impl Track {
     /// Read through EOF on a separate demuxer. Uses CodecPrivate for the
     /// script header. Missing or non-ASS IDs return `None` without reading packets.
     pub fn extract(reader: &mut dyn Demuxer, id: u32) -> Result<Option<Self>> {
+        Ok(Self::read(reader, id, None, || false)?.map(|result| result.track))
+    }
+
+    /// Extract text and renderer input in one pass over a dedicated reader.
+    /// Select by stream ID. A missing or non-ASS track returns Ok(None) without
+    /// reading packets. Exceeding the raw budget preserves the full styled track.
+    ///
+    /// Uses [`Demuxer::scan_packet`] so cancellation is checked between demux
+    /// units even in long gaps. A single read may block. Cancellation returns
+    /// [`std::io::ErrorKind::Interrupted`] and no partial result. The reader
+    /// stays at the last consumed element. Pass `|| false` to read to EOF.
+    ///
+    /// ```
+    /// use alhazen_core::{Result, demux::Demuxer, subtitle::ass::{RawLimits, Track}};
+    ///
+    /// fn inspect(reader: &mut dyn Demuxer, id: u32) -> Result<()> {
+    ///     if let Some(result) = Track::extract_with_raw(reader, id, RawLimits::default(), || false)? {
+    ///         println!("{} text cues", result.track.text().cues().len());
+    ///         if let Some(raw) = result.raw {
+    ///             println!("{} renderer packets", raw.packets.len());
+    ///             if !reader.font_attachments()?.is_empty() {
+    ///                 let _font = reader.read_font_attachment(0, 16 << 20, &mut || false)?;
+    ///                 // Validate with your font library before use.
+    ///             }
+    ///         }
+    ///     }
+    ///     Ok(())
+    /// }
+    /// ```
+    pub fn extract_with_raw(
+        reader: &mut dyn Demuxer,
+        id: u32,
+        limits: RawLimits,
+        cancelled: impl FnMut() -> bool,
+    ) -> Result<Option<Extraction>> {
+        Self::read(reader, id, Some(limits), cancelled)
+    }
+
+    fn read(
+        reader: &mut dyn Demuxer,
+        id: u32,
+        limits: Option<RawLimits>,
+        mut cancelled: impl FnMut() -> bool,
+    ) -> Result<Option<Extraction>> {
         let Some(stream) = subtitle_stream(reader, id, SubtitleCodec::Ass)? else { return Ok(None) };
-        let styles = Styles::parse(&decode_text(stream.extradata.as_deref().unwrap_or_default()));
+        let mut check = || -> Result<()> {
+            if cancelled() {
+                return Err(crate::Error::Io(std::io::ErrorKind::Interrupted.into()));
+            }
+            Ok(())
+        };
+        check()?;
+        let header = stream.extradata.as_deref();
+        let styles = Styles::parse(&decode_text(header.unwrap_or_default()));
+        let mut capture = limits.map(|limit| Capture::new(header, limit));
         let mut starts = Vec::new();
         let mut events = Vec::new();
-        while let Some(TimedPacket { packet, duration }) = reader.next_packet_for(id)? {
-            let start = packet.pts;
-            starts.push(start);
-            let end = start.saturating_add(duration.unwrap_or_default());
-            if duration.is_some() && end == start {
+        loop {
+            let sample = if limits.is_some() {
+                check()?;
+                match reader.scan_packet(&|stream| stream == id)? {
+                    PacketStep::Skipped => continue,
+                    PacketStep::Packet(sample) => sample,
+                    PacketStep::End => break,
+                }
+            } else {
+                // Preserve custom readers' next_packet_for overrides.
+                let Some(sample) = reader.next_packet_for(id)? else { break };
+                sample
+            };
+            let packet = &sample.packet;
+            if packet.stream != id {
                 continue;
             }
-            if let Some(event) = decode_block(&packet.data, |text, fields, order| {
-                let order = order.parse().unwrap_or(events.len() as u64);
-                let layout = Layout::new(&styles, fields, &text, order);
-                (SubtitleCue { start, end, text }, layout)
-            }) {
+            let start = packet.pts;
+            starts.push(start);
+            let end = start.saturating_add(sample.duration.unwrap_or_default());
+            if (sample.duration.is_none() || end != start)
+                && let Some(event) = decode_block(&packet.data, |text, fields, order| {
+                    let order = order.parse().unwrap_or(events.len() as u64);
+                    let layout = Layout::new(&styles, fields, &text, order);
+                    (SubtitleCue { start, end, text }, layout)
+                })
+            {
                 events.push(event);
             }
+            // Move, don't clone, the bytes. A drawing or empty event still
+            // belongs to the renderer even when it produced no text cue.
+            if let Some(capture) = &mut capture {
+                capture.push(sample);
+            }
         }
+        check()?;
         resolve_durations(&mut events, starts, |event| &mut event.0);
-        Ok(Some(Self::build(styles, events, Vec::new())))
+        let track = Self::build(styles, events, Vec::new());
+        check()?;
+        Ok(Some(Extraction { track, raw: capture.and_then(|c| c.raw) }))
     }
 
     fn build(styles: Styles, mut events: Vec<(SubtitleCue, Layout)>, skipped: Vec<SubtitleError>) -> Self {

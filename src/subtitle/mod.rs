@@ -22,7 +22,7 @@ mod vtt;
 
 pub use crate::demux::{SubtitleCodec, SubtitleTrackInfo};
 pub use extract::{
-    EmbeddedSubtitleTrack, SubtitleScan, extract_track, extract_tracks, extract_tracks_matching,
+    EmbeddedSubtitleTrack, ScanProgress, SubtitleScan, extract_track, extract_tracks, extract_tracks_matching,
 };
 pub use packet::decode_packet;
 pub use vtt::{HlsVttAssembler, VttSegment, VttTimestampMap};
@@ -312,8 +312,10 @@ impl SubtitleTrack {
     }
 }
 
-/// A text file's bytes as text, whatever its encoding. Bytes that don't decode become U+FFFD.
-fn decode_text(bytes: &[u8]) -> Cow<'_, str> {
+/// Decode sidecar bytes using the same encoding detection as [`SubtitleTrack::parse_bytes`].
+/// Removes a leading byte order mark but preserves line endings, timing and markup.
+/// Unmarked legacy encodings are inferred and undecodable sequences become U+FFFD.
+pub fn decode_text(bytes: &[u8]) -> Cow<'_, str> {
     use encoding_rs::{Encoding, UTF_8, UTF_16BE, UTF_16LE};
     if let Some((encoding, bom)) = Encoding::for_bom(bytes) {
         return encoding.decode_without_bom_handling(&bytes[bom..]).0;

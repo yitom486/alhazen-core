@@ -253,6 +253,18 @@ Calling `finish()` earlier reads the remainder. To cancel, drop the scan between
 batches. This leaves the reader at its current position and does not interrupt
 an I/O call in progress.
 
+For a fast first display on a large local file, use
+`MatroskaDemuxer::open_for_subtitles` and `preview_subtitles_for` around the
+playback position. Treat these cues as provisional. Even valid index entries
+can omit events, so replace the preview with the finished scan. See
+[`mkv_subtitle_window`](examples/mkv_subtitle_window.rs) for a worker example.
+
+On local seekable files of at least 16 MiB this dedicated reader reserves a
+1 MiB buffer. Window probes still request small refills. The background scan
+starts with 4 KiB refills and temporarily reads ahead when nearby reads are
+consistently slow. This trades more bytes read for fewer blocking calls.
+Ordinary playback and streaming readers keep their existing buffer sizes.
+
 When a Matroska subtitle lacks both block and default duration, whole-track extraction
 uses the next later timestamp on the same track in display order (RFC 9559 §5.1.3.5.3).
 This includes empty clearing samples. An explicit zero duration stays empty. A final
@@ -271,6 +283,40 @@ An explicit `\pos` or `\move` sets the position of the alignment point.
 Multiply the straight RGBA alpha values by `line.opacity` for `\fad` and `\fade`.
 The host selects fonts, shapes and wraps text, and handles collisions. Vector
 drawings, karaoke timing and animated style transforms are unsupported.
+
+#### External ASS renderers and Matroska fonts
+
+On a dedicated subtitle reader, call
+`subtitle::ass::Track::extract_with_raw(&mut reader, id, RawLimits::default(), || false)?`
+with a **stream ID**. In the same scan you get the styled fallback and optional
+renderer input. Feed the original CodecPrivate and timed packets to the renderer,
+including drawing-only events. Use the packet PTS and duration, and handle missing
+durations explicitly. A missing or incorrect track returns `Ok(None)`. An interrupted
+scan returns an error without publishing a partial track. For a sidecar, keep the
+original script bytes alongside `Track::parse_bytes`.
+
+The default additional budget is 8 MiB for the header and packet payloads and
+50,000 packets. Overflow drops the entire raw stream and preserves the styled track.
+These limits do not bound the ordinary text timeline or the renderer's own memory.
+
+Use `Demuxer::font_attachments()` to list candidates on a local, finite, seekable
+Matroska reader. Names are untrusted labels. Never open them as paths. Use
+`read_font_attachment(index, remaining_bytes, &mut cancelled)` only for selected
+candidates. The reader keeps offsets, not font bodies. Limit aggregate bytes and
+face count in the application, and validate fonts with your font library before use.
+A missing or rejected font can fall back to system fonts or plain text.
+
+Discovery checks the attachment directory, up to four linked SeekHeads and up to
+64 level-one headers. Unlabelled binary attachments can require a signature probe.
+If an unindexed section was too far away, query again after sequential extraction.
+Reading a font preserves pending packets and the preview cursor. Discard the reader
+if restoring the cursor fails. Cancellation is cooperative between scan steps and
+64 KiB font chunks. One blocking source operation can take longer.
+
+Run `cargo test --locked --no-default-features --test subtitle assets::` for the
+in-memory cases. With FFmpeg and two local fonts (each at most 24 MiB), run
+`sh scripts/test-subtitle-assets.sh /path/to/font.ttf /path/to/collection.ttc`
+to verify a generated multilingual MKV. No external renderer or fonts are bundled.
 
 #### HLS WebVTT
 
