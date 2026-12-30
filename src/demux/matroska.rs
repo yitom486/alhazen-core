@@ -61,7 +61,7 @@ impl MatroskaDemuxer {
     }
 
     fn open_impl(src: Box<dyn MediaSource>, preview: bool) -> Result<Self> {
-        let mut r = EbmlReader::new(src);
+        let mut r = EbmlReader::new(src, preview);
         let ebml = r.read_header()?.ok_or_else(|| demux("empty file"))?;
         if ebml.id != id::EBML {
             return Err(Error::UnsupportedContainer);

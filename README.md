@@ -238,6 +238,18 @@ Calling `finish()` earlier reads the remainder. To cancel, drop the scan between
 batches. This leaves the reader at its current position and does not interrupt
 an I/O call in progress.
 
+For a fast first display on a large local file, use
+`MatroskaDemuxer::open_for_subtitles` and `preview_subtitles_for` around the
+playback position. Treat these cues as provisional. Even valid index entries
+can omit events, so replace the preview with the finished scan. See
+[`mkv_subtitle_window`](examples/mkv_subtitle_window.rs) for a worker example.
+
+On local seekable files of at least 16 MiB this dedicated reader reserves a
+1 MiB buffer. Window probes still request small refills. The background scan
+starts with 4 KiB refills and temporarily reads ahead when nearby reads are
+consistently slow. This trades more bytes read for fewer blocking calls.
+Ordinary playback and streaming readers keep their existing buffer sizes.
+
 When a Matroska subtitle lacks both block and default duration, whole-track extraction
 uses the next later timestamp on the same track in display order (RFC 9559 §5.1.3.5.3).
 This includes empty clearing samples. An explicit zero duration stays empty. A final
