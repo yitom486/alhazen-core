@@ -325,9 +325,13 @@ impl EbmlReader {
     pub fn probe_at<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> io::Result<T> {
         debug_assert!(self.seekable);
         let pos = self.pos;
-        let result = self.with_sparse_reads(read);
-        self.restore(pos)?;
-        Ok(result)
+        // Input::seek resets adaptive scans. Restore the cursor while still
+        // in sparse mode, then put back the original scan state.
+        self.with_sparse_reads(|r| {
+            let result = read(r);
+            r.restore(pos)?;
+            Ok(result)
+        })
     }
 
     /// Short metadata reads interleaved with large skips should not prefetch
