@@ -1421,3 +1421,6 @@ mod indexed_preview {
         );
     }
 }
+
+#[path = "subtitle/assets.rs"]
+mod assets;

@@ -5,7 +5,7 @@ use std::ops::Range;
 
 use super::{
     EbmlReader, Header, MatroskaDemuxer, Packet, Result, SubtitleCodec, SubtitleTrackInfo, TimedPacket, demux, id,
-    known, slice_vint,
+    end_of, known, slice_vint,
 };
 use crate::subtitle::{SubtitleCue, decode_packet};
 use std::time::Duration;
@@ -18,13 +18,6 @@ const MAX_ANCHORS: usize = 65_536;
 const MAX_CLUSTERS: usize = 24;
 const MAX_TEXT_BYTES: u64 = 1024 * 1024;
 const MAX_BLOCK_BYTES: u64 = 256 * 1024;
-
-pub(super) fn end_of(h: Header, parent: u64) -> Result<u64> {
-    h.data_start
-        .checked_add(known(h)?)
-        .filter(|&v| v <= parent)
-        .ok_or_else(|| demux("element outside parent"))
-}
 
 #[derive(Clone, Copy)]
 struct Hint {

@@ -3,9 +3,11 @@
 //! for the plain text timeline.
 
 mod layout;
+mod raw;
 mod style;
 
 pub use layout::{Line, Run, Track};
+pub use raw::{Extraction, RawLimits, RawTrack};
 pub use style::{Margins, Style};
 
 use std::time::Duration;

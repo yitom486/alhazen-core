@@ -74,6 +74,7 @@ pub mod id {
     pub const ATTACHED_FILE: u32 = 0x61A7;
     pub const FILE_NAME: u32 = 0x466E;
     pub const FILE_MIME_TYPE: u32 = 0x4660;
+    pub const FILE_UID: u32 = 0x46AE;
     pub const FILE_DATA: u32 = 0x465C;
 }
 
@@ -221,10 +222,21 @@ impl EbmlReader {
         if self.inner.fill_buf()?.is_empty() {
             return Ok(None);
         }
-        let (id, _) = self.read_vint(4, true)?;
-        let (raw, len) = self.read_vint(8, false)?;
+        self.read_child_header(u64::MAX).map(Some)
+    }
+
+    /// Even a malformed header must not consume the next sibling. In
+    /// particular, a forward-only source cannot rewind over a bad size VINT.
+    #[inline]
+    pub fn read_child_header(&mut self, end: u64) -> io::Result<Header> {
+        let remaining = end.saturating_sub(self.pos);
+        if remaining < 2 {
+            return Err(invalid("truncated EBML element header"));
+        }
+        let (id, _) = self.read_vint((remaining - 1).min(4) as u32, true)?;
+        let (raw, len) = self.read_vint((end - self.pos).min(8) as u32, false)?;
         let unknown = raw == (1u64 << (7 * len)) - 1;
-        Ok(Some(Header { id: id as u32, size: (!unknown).then_some(raw), data_start: self.pos }))
+        Ok(Header { id: id as u32, size: (!unknown).then_some(raw), data_start: self.pos })
     }
 
     /// Reads a variable-length integer. IDs keep their marker bit; sizes do not.
@@ -259,9 +271,14 @@ impl EbmlReader {
             return Err(invalid("EBML element too large"));
         }
         let mut buf = vec![0u8; size as usize];
-        self.inner.read_exact(&mut buf)?;
-        self.pos += size;
+        self.read_into(&mut buf)?;
         Ok(buf)
+    }
+
+    pub fn read_into(&mut self, buf: &mut [u8]) -> io::Result<()> {
+        self.inner.read_exact(buf)?;
+        self.pos += buf.len() as u64;
+        Ok(())
     }
 
     pub fn read_uint(&mut self, size: u64) -> io::Result<u64> {
@@ -308,13 +325,18 @@ impl EbmlReader {
     pub fn probe_at<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> io::Result<T> {
         debug_assert!(self.seekable);
         let pos = self.pos;
+        let result = self.with_sparse_reads(read);
+        self.restore(pos)?;
+        Ok(result)
+    }
+
+    /// Short metadata reads interleaved with large skips should not prefetch
+    /// full payload buffers. Preserve any adaptive subtitle scan state.
+    pub fn with_sparse_reads<T>(&mut self, read: impl FnOnce(&mut Self) -> T) -> T {
         let saved = std::mem::replace(&mut self.inner.get_mut().refill, Refill::Sparse);
         let result = read(self);
-        let restored = self.inner.seek(SeekFrom::Start(pos));
         self.inner.get_mut().refill = saved;
-        restored?;
-        self.pos = pos;
-        Ok(result)
+        result
     }
 
     pub fn seek_to(&mut self, pos: u64) -> io::Result<()> {
@@ -327,6 +349,11 @@ impl EbmlReader {
             }
             return Err(io::Error::new(io::ErrorKind::Unsupported, "source is not seekable"));
         }
+        self.restore(pos)
+    }
+
+    /// A failed seek or partial read may leave the physical cursor elsewhere.
+    pub fn restore(&mut self, pos: u64) -> io::Result<()> {
         self.inner.seek(SeekFrom::Start(pos))?;
         self.pos = pos;
         Ok(())
