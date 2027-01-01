@@ -548,7 +548,7 @@ ffmpeg behind a Chocolatey/Scoop shim.
 | `native-aac` | ✅ | AAC (LC, Main, LTP, HE-AAC v1/v2) through rusty_aac (pure Rust, Apache-2.0). |
 | `native-mp3` | ✅ | MP3 (MPEG-1/2/2.5 Layer III) through rusty_mp3 (pure Rust, Apache-2.0). |
 | `native-alac` | ✅ | Apple Lossless via alac (MIT or Apache-2.0), using the existing MP4 and Matroska readers. |
-| `native-dts` | ✅ | Matroska A_DTS via oxideav-dts (MIT). One big-endian Core frame per packet, including 5.1. No DTS-HD extensions. |
+| `native-dts` | ✅ | Matroska A_DTS via oxideav-dts (MIT). One big-endian Core frame per packet, including 5.1. DTS-HD packets with a legacy Core play at Core quality. HD extensions and coreless tracks are not decoded. |
 | `native-ac3` | ✅ | AC-3 and E-AC-3 through oxideav-ac3 (pure Rust, MIT). Enables `native`. |
 
 ## Configuration
