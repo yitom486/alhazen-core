@@ -8,6 +8,8 @@ mod ac3;
 mod alac;
 #[cfg(feature = "native-dts")]
 mod dts;
+#[cfg(feature = "native-truehd")]
+mod truehd;
 mod audio;
 #[cfg(feature = "native-h26x")]
 pub(crate) mod h264;
@@ -57,6 +59,8 @@ pub use ac3::Ac3AudioDecoder;
 pub use alac::AlacAudioDecoder;
 #[cfg(feature = "native-dts")]
 pub use dts::DtsAudioDecoder;
+#[cfg(feature = "native-truehd")]
+pub use truehd::TrueHdAudioDecoder;
 #[cfg(feature = "native-mp3")]
 pub use mp3::Mp3AudioDecoder;
 pub use audio::{AudioBuffer, AudioDecoder};

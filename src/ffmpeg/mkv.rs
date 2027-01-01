@@ -26,6 +26,7 @@ pub fn matroska_codec_id(stream: &StreamInfo) -> Option<String> {
             Codec::Flac => "A_FLAC",
             Codec::Alac => "A_ALAC",
             Codec::Dts => "A_DTS",
+            Codec::TrueHd => "A_TRUEHD",
             // Matroska sources keep the original CodecID for codecs we don't model.
             Codec::Other(id) if id.starts_with("V_") || id.starts_with("A_") => id,
             // Native PCM always decodes it; the header writer has no BitDepth element.

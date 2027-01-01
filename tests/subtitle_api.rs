@@ -26,7 +26,7 @@ impl Demuxer for Reader {
 fn existing_demuxers_keep_their_struct_literals_and_exhaustive_matches() {
     let mut reader = Reader(StreamInfo {
         id: 7, kind: StreamKind::Audio, codec: Codec::Opus, width: 0, height: 0,
-        duration: None, extradata: None, default: true, sample_rate: 48000, channels: 2,
+        duration: None, extradata: None, default: true, audio_language: None, sample_rate: 48000, channels: 2,
         codec_delay: Duration::ZERO, seek_preroll: Duration::ZERO, end_trim: None,
         color_matrix: None, full_range: None, primaries: None, transfer: None, hdr: None,
     });
@@ -37,7 +37,7 @@ fn existing_demuxers_keep_their_struct_literals_and_exhaustive_matches() {
         StreamKind::Video | StreamKind::Other => false,
     };
     let audio_codec = match stream.codec {
-        Codec::Opus | Codec::Aac | Codec::Mp3 | Codec::Flac | Codec::Alac | Codec::Dts | Codec::Pcm(_)
+        Codec::Opus | Codec::Aac | Codec::Mp3 | Codec::Flac | Codec::Alac | Codec::Dts | Codec::TrueHd | Codec::Pcm(_)
         | Codec::Ac3 | Codec::Eac3 | Codec::Vorbis => true,
         Codec::Av1 | Codec::Vp8 | Codec::Vp9 | Codec::H264 | Codec::Hevc | Codec::ProRes | Codec::Other(_) => false,
     };

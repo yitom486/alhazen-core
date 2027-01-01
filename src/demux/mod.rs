@@ -80,6 +80,8 @@ pub enum Codec {
     Flac,
     /// DTS Coherent Acoustics.
     Dts,
+    /// Dolby TrueHD access units (Matroska).
+    TrueHd,
     /// Apple Lossless.
     Alac,
     /// Uncompressed PCM audio.
@@ -124,6 +126,7 @@ impl Codec {
             "A_EAC3" => Codec::Eac3,
             "A_FLAC" => Codec::Flac,
             "A_DTS" => Codec::Dts,
+            "A_TRUEHD" => Codec::TrueHd,
             "A_ALAC" => Codec::Alac,
             // Bit depth comes from the track's BitDepth element; Matroska 8-bit PCM is unsigned.
             "A_PCM/INT/LIT" => Codec::Pcm(PcmFormat::int(0, false, true)),
@@ -182,6 +185,8 @@ pub struct StreamInfo {
     pub extradata: Option<Vec<u8>>,
     /// Container "default track" flag (true when the container has no such flag).
     pub default: bool,
+    /// Audio track language when explicitly tagged by the container.
+    pub audio_language: Option<String>,
     /// Audio only: samples per second and channel count (0 when unknown).
     pub sample_rate: u32,
     pub channels: u16,
@@ -217,6 +222,7 @@ impl StreamInfo {
             duration: None,
             extradata: None,
             default: true,
+            audio_language: None,
             sample_rate: 0,
             channels: 0,
             codec_delay: Duration::ZERO,

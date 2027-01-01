@@ -425,8 +425,11 @@ impl MatroskaDemuxer {
                     _ => StreamKind::Other,
                 };
                 info.codec = Codec::from_matroska_id(&codec_id);
-                // Prime DTS synthesis filters after seeks, preserving a longer container request.
-                if info.codec == Codec::Dts {
+                if info.kind == StreamKind::Audio {
+                    info.audio_language = language_bcp47.take().or_else(|| language_legacy.take());
+                }
+                // Prime DTS filters or find a TrueHD major sync after seeks.
+                if matches!(info.codec, Codec::Dts | Codec::TrueHd) {
                     info.seek_preroll = info.seek_preroll.max(Duration::from_millis(80));
                 }
                 if track_type == TRACK_TYPE_SUBTITLE {

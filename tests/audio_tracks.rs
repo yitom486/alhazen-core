@@ -220,6 +220,36 @@ fn mixed_stream_indices_resolve_subtitles_without_consuming_audio() {
     assert_eq!((packet.stream, packet.pts), (7, Duration::ZERO));
 }
 
+#[cfg(not(feature = "native-truehd"))]
+#[test]
+fn truehd_backup_respects_defaults_language_and_manual_selection() {
+    for (tag, second_default, expected) in [
+        ("ENG", false, 7),
+        ("und", false, 42),
+        ("fra", false, 42),
+        ("eng", true, 42),
+    ] {
+        let mut source = StereoTracks::new();
+        source.streams[0].default = second_default;
+        source.streams[0].audio_language = Some("fra".into());
+        source.streams[2].default = false;
+        source.streams[2].audio_language = Some("eng".into());
+        let mut primary = source.streams.remove(3);
+        primary.codec = Codec::TrueHd;
+        primary.audio_language = Some(tag.into());
+        source.streams.insert(0, primary);
+        let config = PlayerConfig {
+            registry: Some(Arc::new(Registry::empty_with_native())),
+            audio_output: AudioOutputConfig::Null(NullOutput::new(48_000, 2)),
+            ..Default::default()
+        };
+        let player = Player::open_with_demuxer(Box::new(source), true, config).unwrap();
+        assert_eq!(player.selected_audio_track(), Some(expected));
+        assert!(player.set_audio_track(90).is_err());
+        assert_eq!(player.selected_audio_track(), Some(expected));
+    }
+}
+
 #[test]
 fn unsupported_default_falls_back_to_playable_audio_and_allows_switching() {
     let mut source = StereoTracks::new();

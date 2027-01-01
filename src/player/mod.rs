@@ -135,6 +135,8 @@ fn codec_hint(codec: &demux::Codec) -> &'static str {
     match codec {
         demux::Codec::Aac => " (install ffmpeg, or enable alhazen-core's default `native-aac` feature)",
         demux::Codec::Mp3 => " (install ffmpeg, or enable alhazen-core's default `native-mp3` feature)",
+        #[cfg(not(feature = "native-truehd"))]
+        demux::Codec::TrueHd => " (experimental native-truehd disabled)",
         #[cfg(not(feature = "native-dts"))]
         demux::Codec::Dts => " (enable alhazen-core's `native-dts` feature)",
         #[cfg(not(feature = "native-alac"))]
@@ -501,6 +503,20 @@ impl Player {
         // Keep streams() unchanged: callers use its indices to switch tracks.
         let mut audio_streams: Vec<_> = streams.iter().filter(|s| s.kind == StreamKind::Audio).collect();
         audio_streams.sort_by_key(|s| !s.default);
+        // Matroska stores compatibility audio on a separate track. Preserve all
+        // defaults and only promote an explicitly matching language among backups.
+        if let Some(primary) = audio_streams.first()
+            && primary.default && primary.codec == demux::Codec::TrueHd
+            && let Some(lang) = primary.audio_language.as_deref()
+            && !lang.is_empty() && !lang.eq_ignore_ascii_case("und")
+        {
+            let first_backup = audio_streams.partition_point(|s| s.default);
+            audio_streams[first_backup..].sort_by_key(|s| {
+                let same = s.audio_language.as_deref().is_some_and(|l| l.eq_ignore_ascii_case(lang));
+                let dolby = matches!(s.codec, demux::Codec::Ac3 | demux::Codec::Eac3);
+                (!same, !(same && dolby))
+            });
+        }
         let mut audio_stream = audio_streams.first().copied();
         let volume = Arc::new(Volume::default());
         let mut audio = None;

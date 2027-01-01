@@ -356,6 +356,7 @@ impl Backend for NativeBackend {
             || (cfg!(feature = "native-aac") && stream.codec == Codec::Aac)
             || (cfg!(feature = "native-mp3") && stream.codec == Codec::Mp3)
             || (cfg!(feature = "native-dts") && stream.codec == Codec::Dts)
+            || (cfg!(feature = "native-truehd") && stream.codec == Codec::TrueHd)
             || (cfg!(feature = "native-alac") && stream.codec == Codec::Alac)
             || (cfg!(feature = "native-ac3") && matches!(stream.codec, Codec::Ac3 | Codec::Eac3))
     }
@@ -372,6 +373,8 @@ impl Backend for NativeBackend {
             Codec::Mp3 => Box::new(crate::decode::Mp3AudioDecoder::new(stream)?),
             #[cfg(feature = "native-dts")]
             Codec::Dts => Box::new(crate::decode::DtsAudioDecoder::new(stream)?),
+            #[cfg(feature = "native-truehd")]
+            Codec::TrueHd => Box::new(crate::decode::TrueHdAudioDecoder::new(stream)?),
             #[cfg(feature = "native-alac")]
             Codec::Alac => Box::new(crate::decode::AlacAudioDecoder::new(stream)?),
             #[cfg(feature = "native-ac3")]

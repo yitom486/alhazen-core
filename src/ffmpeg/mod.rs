@@ -139,6 +139,7 @@ mod backend {
             Codec::Flac => &["flac"],
             Codec::Alac => &["alac"],
             Codec::Dts => &["dca"],
+            Codec::TrueHd => &["truehd"],
             Codec::Pcm(_) => &[],
             Codec::Other(id) => match id.as_str() {
                 "V_MPEG1" => &["mpeg1video"],
@@ -147,7 +148,6 @@ mod backend {
                 "V_THEORA" => &["theora"],
                 "V_MJPEG" => &["mjpeg"],
                 "A_MPEG/L2" => &["mp2", "mp2float"],
-                "A_TRUEHD" => &["truehd"],
                 _ => &[],
             },
         }
