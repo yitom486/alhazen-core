@@ -1,8 +1,8 @@
 #![cfg(feature = "native-dts")]
 
-use alhazen_core::backend::Registry;
-use alhazen_core::demux::{Codec, Demuxer, MatroskaDemuxer};
-use alhazen_core::source::FileSource;
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::demux::{Codec, Demuxer, MatroskaDemuxer};
+use dawnsight_engine::source::FileSource;
 use std::time::Duration;
 
 fn fixture() -> MatroskaDemuxer {

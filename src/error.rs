@@ -1,6 +1,6 @@
 use std::fmt;
 
-/// Every error `alhazen-core` can produce.
+/// Every error `dawnsight-engine` can produce.
 #[derive(Debug, thiserror::Error)]
 pub enum Error {
     #[error("I/O error: {0}")]

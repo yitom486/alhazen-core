@@ -9,8 +9,8 @@
 
 use std::time::{Duration, Instant};
 
-use alhazen_core::audio::AudioOutputConfig;
-use alhazen_core::{FrameFormat, Player, PlayerConfig, PlayerState, Source};
+use dawnsight_engine::audio::AudioOutputConfig;
+use dawnsight_engine::{FrameFormat, Player, PlayerConfig, PlayerState, Source};
 
 /// User + system CPU time of this process so far.
 #[cfg(unix)]
@@ -74,10 +74,10 @@ fn main() {
         {
             last = Some(f.pts());
             shown += 1;
-            if cpu && let alhazen_core::VideoFrame::Yuv(y) = &f {
+            if cpu && let dawnsight_engine::VideoFrame::Yuv(y) = &f {
                 // What the player's own CPU path would do with this frame.
                 out.clear();
-                let _ = alhazen_core::convert::frame_to_bgra(y, &mut out);
+                let _ = dawnsight_engine::convert::frame_to_bgra(y, &mut out);
             }
         }
         std::thread::sleep(Duration::from_millis(2)); // a 500 Hz "display"

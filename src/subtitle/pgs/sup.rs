@@ -8,8 +8,8 @@ use crate::Result;
 /// or pass a byte slice. Stops after the first error.
 ///
 /// ```
-/// use alhazen_core::subtitle::pgs::SupReader;
-/// # fn read(bytes: &[u8]) -> alhazen_core::Result<()> {
+/// use dawnsight_engine::subtitle::pgs::SupReader;
+/// # fn read(bytes: &[u8]) -> dawnsight_engine::Result<()> {
 /// for display in SupReader::new(bytes) {
 ///     let display = display?;
 ///     // Schedule replacement (or clear) at display.start.

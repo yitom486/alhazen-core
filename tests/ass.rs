@@ -2,7 +2,7 @@
 
 use std::time::Duration;
 
-use alhazen_core::subtitle::{SubtitleTrack, ass::{Margins, Track}};
+use dawnsight_engine::subtitle::{SubtitleTrack, ass::{Margins, Track}};
 
 const SCRIPT: &str = r"[Script Info]
 PlayResX: 1280

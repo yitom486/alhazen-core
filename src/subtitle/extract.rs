@@ -16,7 +16,7 @@ impl SubtitleTrackInfo {
     /// Conflicting stream IDs or metadata return an error.
     ///
     /// ```
-    /// use alhazen_core::{Result, demux::Demuxer, subtitle::{self, EmbeddedSubtitleTrack, SubtitleTrackInfo}};
+    /// use dawnsight_engine::{Result, demux::Demuxer, subtitle::{self, EmbeddedSubtitleTrack, SubtitleTrackInfo}};
     ///
     /// fn selected_text(reader: &mut dyn Demuxer, index: usize) -> Result<Option<EmbeddedSubtitleTrack>> {
     ///     let track = SubtitleTrackInfo::for_stream_index(reader, index)?;
@@ -150,7 +150,7 @@ pub(super) fn resolve_durations<T>(
 /// tracks, including cues whose end times could only be resolved at EOF.
 ///
 /// ```
-/// use alhazen_core::{Result, demux::Demuxer, subtitle::{EmbeddedSubtitleTrack, SubtitleScan}};
+/// use dawnsight_engine::{Result, demux::Demuxer, subtitle::{EmbeddedSubtitleTrack, SubtitleScan}};
 ///
 /// fn load(reader: &mut dyn Demuxer, id: u32, cancelled: impl Fn() -> bool)
 ///     -> Result<Option<Vec<EmbeddedSubtitleTrack>>>
@@ -366,7 +366,7 @@ pub fn extract_tracks_matching(
 /// Use a dedicated reader. Listing tracks leaves its packet cursor untouched.
 ///
 /// ```
-/// use alhazen_core::{Result, demux::Demuxer, subtitle::{EmbeddedSubtitleTrack, extract_track}};
+/// use dawnsight_engine::{Result, demux::Demuxer, subtitle::{EmbeddedSubtitleTrack, extract_track}};
 ///
 /// fn first_text(reader: &mut dyn Demuxer) -> Result<Option<EmbeddedSubtitleTrack>> {
 ///     let Some(track) = reader.subtitle_tracks().iter().find(|track| track.is_text()) else {

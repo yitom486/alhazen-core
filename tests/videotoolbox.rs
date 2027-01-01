@@ -4,12 +4,12 @@
 use std::process::Command;
 use std::time::{Duration, Instant};
 
-use alhazen_core::apple::{AppleBackend, AtAudioDecoder, VtVideoDecoder};
-use alhazen_core::audio::{AudioOutputConfig, NullOutput};
-use alhazen_core::backend::{Backend, Registry};
-use alhazen_core::decode::{AudioDecoder, DecodedFrame, PixelLayout, VideoDecoder, YuvFrame};
-use alhazen_core::demux::{Codec, Demuxer, StreamInfo, StreamKind};
-use alhazen_core::{Player, PlayerConfig, PlayerState, Source};
+use dawnsight_engine::apple::{AppleBackend, AtAudioDecoder, VtVideoDecoder};
+use dawnsight_engine::audio::{AudioOutputConfig, NullOutput};
+use dawnsight_engine::backend::{Backend, Registry};
+use dawnsight_engine::decode::{AudioDecoder, DecodedFrame, PixelLayout, VideoDecoder, YuvFrame};
+use dawnsight_engine::demux::{Codec, Demuxer, StreamInfo, StreamKind};
+use dawnsight_engine::{Player, PlayerConfig, PlayerState, Source};
 
 fn fixture(name: &str) -> String {
     format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
@@ -18,7 +18,7 @@ fn fixture(name: &str) -> String {
 fn demuxer(name: &str) -> Box<dyn Demuxer> {
     let source = Source::parse(&fixture(name)).unwrap();
     let mut src = source.open().unwrap();
-    let format = alhazen_core::demux::probe(src.as_mut()).unwrap().unwrap();
+    let format = dawnsight_engine::demux::probe(src.as_mut()).unwrap().unwrap();
     Registry::empty_with_native().open_demuxer(&source, format, src, None).unwrap()
 }
 
@@ -385,7 +385,7 @@ fn a_corrupt_packet_does_not_stop_the_decoder() {
 fn ten_bit_hevc_keeps_its_samples() {
     let mut d = demuxer("hdr_pq.mkv");
     let s = video(d.as_ref());
-    let prefs = alhazen_core::OutputPrefs { ten_bit: true, ..Default::default() };
+    let prefs = dawnsight_engine::OutputPrefs { ten_bit: true, ..Default::default() };
     let mut dec = VtVideoDecoder::new(&s, prefs).unwrap();
     let mut frame = None;
     while let Some(p) = d.next_packet().unwrap() {
@@ -406,7 +406,7 @@ fn ten_bit_hevc_keeps_its_samples() {
     }
     let f = frame.expect("a frame");
     assert_eq!(f.bit_depth, 10);
-    let alhazen_core::decode::YuvPlanes::U16(p) = &f.planes else { panic!("expected 16-bit planes") };
+    let dawnsight_engine::decode::YuvPlanes::U16(p) = &f.planes else { panic!("expected 16-bit planes") };
     let Ok(out) = Command::new("ffmpeg")
         .args(["-v", "error", "-i", &fixture("hdr_pq.mkv"), "-frames:v", "1", "-pix_fmt", "yuv420p10le", "-f", "rawvideo", "-"])
         .output()
@@ -419,9 +419,9 @@ fn ten_bit_hevc_keeps_its_samples() {
 
 // Frame formats: zero-copy `Native` frames for SDR, tone-mapped BGRA for HDR.
 
-fn open_with_formats(name: &str, formats: Vec<alhazen_core::FrameFormat>) -> Player {
+fn open_with_formats(name: &str, formats: Vec<dawnsight_engine::FrameFormat>) -> Player {
     let config = PlayerConfig {
-        clock: Some(std::sync::Arc::new(alhazen_core::clock::MockClock::new())),
+        clock: Some(std::sync::Arc::new(dawnsight_engine::clock::MockClock::new())),
         audio_output: AudioOutputConfig::Disabled,
         decoder_threads: 2,
         frame_formats: formats,
@@ -430,7 +430,7 @@ fn open_with_formats(name: &str, formats: Vec<alhazen_core::FrameFormat>) -> Pla
     Player::open(Source::parse(&fixture(name)).unwrap(), config).unwrap()
 }
 
-fn wait_first_frame(player: &Player) -> alhazen_core::VideoFrame {
+fn wait_first_frame(player: &Player) -> dawnsight_engine::VideoFrame {
     let start = Instant::now();
     loop {
         if let Some(f) = player.current_frame() {
@@ -444,7 +444,7 @@ fn wait_first_frame(player: &Player) -> alhazen_core::VideoFrame {
 
 #[test]
 fn sdr_frames_arrive_native_and_match_ffmpeg() {
-    use alhazen_core::{FrameFormat, VideoFrame};
+    use dawnsight_engine::{FrameFormat, VideoFrame};
     let player = open_with_formats("h264_aac.mp4", vec![FrameFormat::Native, FrameFormat::Bgra]);
     let f = wait_first_frame(&player);
     let VideoFrame::Native(n) = &f else { panic!("expected a Native frame, got {f:?}") };
@@ -460,18 +460,18 @@ fn sdr_frames_arrive_native_and_match_ffmpeg() {
 
 #[test]
 fn hdr_never_arrives_native() {
-    use alhazen_core::{FrameFormat, VideoFrame};
+    use dawnsight_engine::{FrameFormat, VideoFrame};
     let player = open_with_formats("hdr_pq.mkv", vec![FrameFormat::Native, FrameFormat::Bgra]);
     let f = wait_first_frame(&player);
     assert!(matches!(f, VideoFrame::Bgra { .. }), "{f:?}");
-    assert_eq!(player.stats().hdr, alhazen_core::Transfer::Pq);
+    assert_eq!(player.stats().hdr, dawnsight_engine::Transfer::Pq);
 }
 
 /// Our CPU tone mapping of `name`'s first frame (VideoToolbox decode, 10-bit), as BGRA.
 fn cpu_tone_mapped_first_frame(name: &str) -> Vec<u8> {
     let mut d = demuxer(name);
     let s = video(d.as_ref());
-    let mut dec = VtVideoDecoder::new(&s, alhazen_core::OutputPrefs { ten_bit: true, ..Default::default() }).unwrap();
+    let mut dec = VtVideoDecoder::new(&s, dawnsight_engine::OutputPrefs { ten_bit: true, ..Default::default() }).unwrap();
     let mut frame = None;
     while frame.is_none() {
         let Some(p) = d.next_packet().unwrap() else {
@@ -485,15 +485,15 @@ fn cpu_tone_mapped_first_frame(name: &str) -> Vec<u8> {
         }
     }
     let Some(DecodedFrame::Yuv(mut y)) = frame else { panic!("{name}: no frame") };
-    y.color.apply_stream(&alhazen_core::color::StreamColor::of(&s));
+    y.color.apply_stream(&dawnsight_engine::color::StreamColor::of(&s));
     let mut out = Vec::new();
-    alhazen_core::convert::frame_to_bgra(&y, &mut out).unwrap();
+    dawnsight_engine::convert::frame_to_bgra(&y, &mut out).unwrap();
     out
 }
 
 #[test]
 fn hdr_bgra_is_tone_mapped_whichever_path_was_chosen() {
-    use alhazen_core::{FrameFormat, VideoFrame};
+    use dawnsight_engine::{FrameFormat, VideoFrame};
     let player = open_with_formats("hdr_pq.mkv", vec![FrameFormat::Native, FrameFormat::Bgra]);
     let VideoFrame::Bgra { bgra, .. } = wait_first_frame(&player) else { panic!("expected BGRA") };
     let conversion = player.stats().conversion;
@@ -521,7 +521,7 @@ fn the_matrix_comes_from_the_bitstream_when_the_container_has_none() {
         }
     }
     let f = frame.expect("a frame");
-    assert_eq!(f.color.matrix, alhazen_core::decode::ColorMatrix::Bt2020);
+    assert_eq!(f.color.matrix, dawnsight_engine::decode::ColorMatrix::Bt2020);
 }
 
 /// Log records, kept so a failing test can show why (e.g. why a GPU path fell back).
@@ -551,7 +551,7 @@ fn captured_log() -> &'static Captured {
 
 #[test]
 fn sdr_bgra_is_converted_on_the_gpu() {
-    use alhazen_core::{FrameFormat, VideoFrame};
+    use dawnsight_engine::{FrameFormat, VideoFrame};
     let log = captured_log();
     let player = open_with_formats("h264_aac.mp4", vec![FrameFormat::Bgra]);
     let VideoFrame::Bgra { bgra, width, height, .. } = wait_first_frame(&player) else { panic!("expected BGRA") };

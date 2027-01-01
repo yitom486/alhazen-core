@@ -5,10 +5,10 @@
 
 use std::time::Duration;
 
-use alhazen_core::backend::Registry;
-use alhazen_core::decode::{AudioDecoder, DecodedFrame};
-use alhazen_core::demux::{Demuxer, Packet, StreamInfo, StreamKind};
-use alhazen_core::Source;
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::decode::{AudioDecoder, DecodedFrame};
+use dawnsight_engine::demux::{Demuxer, Packet, StreamInfo, StreamKind};
+use dawnsight_engine::Source;
 
 fn fixture(name: &str) -> String {
     format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
@@ -17,7 +17,7 @@ fn fixture(name: &str) -> String {
 fn open(name: &str) -> (Vec<StreamInfo>, Vec<Packet>) {
     let source = Source::parse(&fixture(name)).unwrap();
     let mut src = source.open().unwrap();
-    let format = alhazen_core::demux::probe(src.as_mut()).unwrap().unwrap();
+    let format = dawnsight_engine::demux::probe(src.as_mut()).unwrap().unwrap();
     let mut d: Box<dyn Demuxer> = Registry::empty_with_native().open_demuxer(&source, format, src, None).unwrap();
     let streams = d.streams().to_vec();
     (streams, std::iter::from_fn(|| d.next_packet().unwrap()).collect())
@@ -86,8 +86,8 @@ fn check(name: &str, expected: Duration) {
     assert!(native.abs_diff(v) <= Duration::from_millis(10), "{name}: native audio {native:?} vs video {v:?}");
     #[cfg(feature = "ffmpeg-cli")]
     {
-        use alhazen_core::backend::Backend;
-        let ffmpeg = alhazen_core::ffmpeg::FfmpegCliBackend::new(Default::default());
+        use dawnsight_engine::backend::Backend;
+        let ffmpeg = dawnsight_engine::ffmpeg::FfmpegCliBackend::new(Default::default());
         if ffmpeg.supports_audio(&a) {
             let via_ffmpeg = beep(name, ffmpeg.open_audio_decoder(&a).unwrap(), &a, &packets);
             eprintln!("{name}: beep (ffmpeg) {via_ffmpeg:?}");

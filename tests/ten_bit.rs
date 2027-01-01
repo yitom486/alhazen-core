@@ -4,10 +4,10 @@
 
 use std::process::Command;
 
-use alhazen_core::backend::Registry;
-use alhazen_core::decode::{DecodedFrame, YuvFrame, YuvPlanes};
-use alhazen_core::demux::StreamKind;
-use alhazen_core::{OutputPrefs, Source};
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::decode::{DecodedFrame, YuvFrame, YuvPlanes};
+use dawnsight_engine::demux::StreamKind;
+use dawnsight_engine::{OutputPrefs, Source};
 
 fn fixture(name: &str) -> String {
     format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
@@ -17,7 +17,7 @@ fn fixture(name: &str) -> String {
 fn first_frame_with(name: &str, prefs: OutputPrefs) -> YuvFrame {
     let source = Source::parse(&fixture(name)).unwrap();
     let mut src = source.open().unwrap();
-    let format = alhazen_core::demux::probe(src.as_mut()).unwrap().unwrap();
+    let format = dawnsight_engine::demux::probe(src.as_mut()).unwrap().unwrap();
     let registry = Registry::empty_with_native();
     let mut demuxer = registry.open_demuxer(&source, format, src, None).unwrap();
     let stream = demuxer.streams().iter().find(|s| s.kind == StreamKind::Video).unwrap().clone();

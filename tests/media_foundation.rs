@@ -5,13 +5,13 @@
 
 use std::time::{Duration, Instant};
 
-use alhazen_core::audio::{AudioOutputConfig, NullOutput};
-use alhazen_core::backend::Registry;
-use alhazen_core::decode::{AudioDecoder, DecodedFrame, VideoDecoder};
-use alhazen_core::demux::{Demuxer, StreamInfo, StreamKind};
-use alhazen_core::hw::select::HwCodec;
-use alhazen_core::mf::{MfAudioDecoder, MfVideoDecoder};
-use alhazen_core::{FfmpegConfig, Player, PlayerConfig, PlayerState, Source};
+use dawnsight_engine::audio::{AudioOutputConfig, NullOutput};
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::decode::{AudioDecoder, DecodedFrame, VideoDecoder};
+use dawnsight_engine::demux::{Demuxer, StreamInfo, StreamKind};
+use dawnsight_engine::hw::select::HwCodec;
+use dawnsight_engine::mf::{MfAudioDecoder, MfVideoDecoder};
+use dawnsight_engine::{FfmpegConfig, Player, PlayerConfig, PlayerState, Source};
 
 fn fixture(name: &str) -> String {
     format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
@@ -20,7 +20,7 @@ fn fixture(name: &str) -> String {
 fn demuxer(name: &str) -> Box<dyn Demuxer> {
     let source = Source::parse(&fixture(name)).unwrap();
     let mut src = source.open().unwrap();
-    let format = alhazen_core::demux::probe(src.as_mut()).unwrap().unwrap();
+    let format = dawnsight_engine::demux::probe(src.as_mut()).unwrap().unwrap();
     Registry::empty_with_native().open_demuxer(&source, format, src, None).unwrap()
 }
 
@@ -94,7 +94,7 @@ fn decode_audio(name: &str) -> Option<(usize, u32, u16, f32)> {
     let codec = HwCodec::of(&s).unwrap();
     let mut dec = MfAudioDecoder::new(codec, &s).unwrap();
     let (mut frames, mut rate, mut channels, mut peak) = (0, 0, 0, 0f32);
-    let mut take = |b: alhazen_core::decode::AudioBuffer| {
+    let mut take = |b: dawnsight_engine::decode::AudioBuffer| {
         (rate, channels) = (b.rate, b.channels);
         frames += b.samples.len() / b.channels as usize;
         peak = b.samples.iter().fold(peak, |m, s| m.max(s.abs()));
@@ -272,7 +272,7 @@ fn ten_bit_hevc_keeps_its_samples() {
         }
     };
     assert_eq!(frame.bit_depth, 10);
-    let alhazen_core::decode::YuvPlanes::U16(p) = &frame.planes else { panic!("expected 16-bit planes") };
+    let dawnsight_engine::decode::YuvPlanes::U16(p) = &frame.planes else { panic!("expected 16-bit planes") };
     let out = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-i", &fixture("hdr_pq.mkv"), "-frames:v", "1", "-pix_fmt", "yuv420p10le", "-f", "rawvideo", "-"])
         .output();
@@ -285,7 +285,7 @@ fn ten_bit_hevc_keeps_its_samples() {
 
 /// The first frame of `name` through Media Foundation, once converted by the video processor
 /// (with `hint`) and once as YUV for the CPU path; `None` when that can't run here.
-fn processor_and_cpu(name: &str, hint: Option<(u32, u32)>) -> Option<(Vec<u8>, (u32, u32), alhazen_core::decode::YuvFrame)> {
+fn processor_and_cpu(name: &str, hint: Option<(u32, u32)>) -> Option<(Vec<u8>, (u32, u32), dawnsight_engine::decode::YuvFrame)> {
     let mut d = demuxer(name);
     let s = track(d.as_ref(), StreamKind::Video);
     let codec = HwCodec::of(&s).unwrap();
@@ -312,7 +312,7 @@ fn processor_and_cpu(name: &str, hint: Option<(u32, u32)>) -> Option<(Vec<u8>, (
         Some(DecodedFrame::Yuv(y)) => y,
         other => panic!("{name}: CPU path gave {other:?}"),
     };
-    y.color.apply_stream(&alhazen_core::color::StreamColor::of(&s));
+    y.color.apply_stream(&dawnsight_engine::color::StreamColor::of(&s));
     match g {
         Some(DecodedFrame::Bgra { width, height, bgra, .. }) => Some((bgra.to_vec(), (width, height), y)),
         _ if gpu.gpu_fallback() || gpu.description().is_some_and(|(_, on_gpu)| !on_gpu) => {
@@ -324,11 +324,11 @@ fn processor_and_cpu(name: &str, hint: Option<(u32, u32)>) -> Option<(Vec<u8>, (
 }
 
 /// The CPU path's full-size BGRA, scaled to `size` in RGB (see `tests/nvdec.rs`).
-fn cpu_reference(y: &alhazen_core::decode::YuvFrame, size: (u32, u32)) -> Vec<u8> {
+fn cpu_reference(y: &dawnsight_engine::decode::YuvFrame, size: (u32, u32)) -> Vec<u8> {
     use fast_image_resize::images::{Image, ImageRef};
     use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
     let mut full = Vec::new();
-    alhazen_core::convert::frame_to_bgra(y, &mut full).unwrap();
+    dawnsight_engine::convert::frame_to_bgra(y, &mut full).unwrap();
     if size == (y.width, y.height) {
         return full;
     }
@@ -352,7 +352,7 @@ fn luma_psnr(a: &[u8], b: &[u8]) -> f64 {
 fn sdr_video_processor_matches_cpu() {
     for hint in [None, Some((160, 90))] {
         let Some((bgra, size, y)) = processor_and_cpu("h264_aac.mp4", hint) else { return };
-        let want = hint.and_then(|h| alhazen_core::scale::fit_within(y.width, y.height, h)).unwrap_or((y.width, y.height));
+        let want = hint.and_then(|h| dawnsight_engine::scale::fit_within(y.width, y.height, h)).unwrap_or((y.width, y.height));
         assert_eq!(size, want);
         let db = luma_psnr(&bgra, &cpu_reference(&y, size));
         eprintln!("h264 at {size:?}: {db:.1} dB");

@@ -5,11 +5,11 @@
 use std::process::Command;
 use std::time::Duration;
 
-use alhazen_core::backend::Registry;
-use alhazen_core::decode::{DecodedFrame, VideoDecoder, YuvFrame};
-use alhazen_core::demux::{Demuxer, StreamInfo, StreamKind};
-use alhazen_core::nvdec::NvdecVideoDecoder;
-use alhazen_core::Source;
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::decode::{DecodedFrame, VideoDecoder, YuvFrame};
+use dawnsight_engine::demux::{Demuxer, StreamInfo, StreamKind};
+use dawnsight_engine::nvdec::NvdecVideoDecoder;
+use dawnsight_engine::Source;
 
 fn fixture(name: &str) -> String {
     format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
@@ -18,7 +18,7 @@ fn fixture(name: &str) -> String {
 fn demuxer(name: &str) -> Box<dyn Demuxer> {
     let source = Source::parse(&fixture(name)).unwrap();
     let mut src = source.open().unwrap();
-    let format = alhazen_core::demux::probe(src.as_mut()).unwrap().unwrap();
+    let format = dawnsight_engine::demux::probe(src.as_mut()).unwrap().unwrap();
     Registry::empty_with_native().open_demuxer(&source, format, src, None).unwrap()
 }
 
@@ -27,7 +27,7 @@ fn video(d: &dyn Demuxer) -> StreamInfo {
 }
 
 fn gpu() -> bool {
-    let ok = alhazen_core::nvdec::available();
+    let ok = dawnsight_engine::nvdec::available();
     if !ok {
         eprintln!("skipped: no NVDEC on this machine");
     }
@@ -203,9 +203,9 @@ fn streams_outside_the_gpus_size_limits_are_not_claimed() {
     if !gpu() {
         return;
     }
-    use alhazen_core::backend::Backend;
-    use alhazen_core::demux::Codec;
-    let backend = alhazen_core::nvdec::NvdecBackend::new(true);
+    use dawnsight_engine::backend::Backend;
+    use dawnsight_engine::demux::Codec;
+    let backend = dawnsight_engine::nvdec::NvdecBackend::new(true);
     let stream = |codec, w, h| {
         let mut s = StreamInfo::new(1, StreamKind::Video, codec);
         (s.width, s.height) = (w, h);
@@ -302,8 +302,8 @@ fn a_hint_below_the_gpus_minimum_still_decodes() {
     }
 }
 
-use alhazen_core::audio::AudioOutputConfig;
-use alhazen_core::{FfmpegConfig, Player, PlayerConfig};
+use dawnsight_engine::audio::AudioOutputConfig;
+use dawnsight_engine::{FfmpegConfig, Player, PlayerConfig};
 
 fn player(name: &str, prefer_hardware: bool) -> Player {
     let config = PlayerConfig {
@@ -397,8 +397,8 @@ fn variants_known_from_setup_data_are_not_offered_to_the_gpu() {
     if !gpu() {
         return;
     }
-    use alhazen_core::backend::Backend;
-    let backend = alhazen_core::nvdec::NvdecBackend::new(true);
+    use dawnsight_engine::backend::Backend;
+    let backend = dawnsight_engine::nvdec::NvdecBackend::new(true);
     for (name, claimed) in [("h264_aac.mp4", true), ("hevc_10bit.mp4", true), ("h264_10bit.mkv", false), ("hevc_444.mkv", false)] {
         let d = demuxer(name);
         assert_eq!(backend.supports_video(&video(d.as_ref())), claimed, "{name}");
@@ -476,7 +476,7 @@ fn hevc_10bit_planes_match_ffmpeg_exactly() {
     }
     let mut d = demuxer("hdr_pq.mkv");
     let s = video(d.as_ref());
-    let prefs = alhazen_core::OutputPrefs { ten_bit: true, ..Default::default() };
+    let prefs = dawnsight_engine::OutputPrefs { ten_bit: true, ..Default::default() };
     let mut dec = NvdecVideoDecoder::new(&s, prefs).unwrap();
     let frame = loop {
         let p = d.next_packet().unwrap().expect("a frame before the end");
@@ -489,7 +489,7 @@ fn hevc_10bit_planes_match_ffmpeg_exactly() {
         }
     };
     assert_eq!(frame.bit_depth, 10);
-    let alhazen_core::decode::YuvPlanes::U16(p) = &frame.planes else { panic!("expected 16-bit planes") };
+    let dawnsight_engine::decode::YuvPlanes::U16(p) = &frame.planes else { panic!("expected 16-bit planes") };
     let Some(reference) = ffmpeg_10bit("hdr_pq.mkv") else { return eprintln!("no ffmpeg") };
     let packed: Vec<u16> = p.iter().flatten().copied().collect();
     assert_eq!(packed.len(), reference.len());
@@ -498,9 +498,9 @@ fn hevc_10bit_planes_match_ffmpeg_exactly() {
 
 // GPU conversion (`OutputPrefs::gpu_bgra`): the CUDA kernel against the CPU path.
 
-use alhazen_core::color::StreamColor;
-use alhazen_core::convert::frame_to_bgra;
-use alhazen_core::scale::fit_within;
+use dawnsight_engine::color::StreamColor;
+use dawnsight_engine::convert::frame_to_bgra;
+use dawnsight_engine::scale::fit_within;
 
 /// The reference for the kernel's output: the CPU path's full-size BGRA (converted, tone mapped
 /// when HDR), scaled to the hinted size in RGB. (The CPU path itself scales the Y, U and V planes
@@ -523,8 +523,8 @@ fn cpu_bgra(f: &YuvFrame, hint: Option<(u32, u32)>) -> Vec<u8> {
 /// path at the same size: their PSNR.
 fn gpu_vs_cpu(name: &str, hint: Option<(u32, u32)>) -> f64 {
     let (mut d, s) = { let d = demuxer(name); let s = video(d.as_ref()); (d, s) };
-    let gpu_prefs = alhazen_core::OutputPrefs { gpu_bgra: true, ten_bit: true, ..Default::default() };
-    let cpu_prefs = alhazen_core::OutputPrefs { ten_bit: true, ..Default::default() };
+    let gpu_prefs = dawnsight_engine::OutputPrefs { gpu_bgra: true, ten_bit: true, ..Default::default() };
+    let cpu_prefs = dawnsight_engine::OutputPrefs { ten_bit: true, ..Default::default() };
     let mut gpu = NvdecVideoDecoder::new(&s, gpu_prefs).unwrap();
     let mut cpu = NvdecVideoDecoder::new(&s, cpu_prefs).unwrap();
     gpu.set_output_hint(hint);
@@ -589,7 +589,7 @@ fn kernel_scales_to_a_new_size_on_any_frame() {
     }
     let mut d = demuxer("h264_aac.mp4");
     let s = video(d.as_ref());
-    let mut gpu = NvdecVideoDecoder::new(&s, alhazen_core::OutputPrefs { gpu_bgra: true, ..Default::default() }).unwrap();
+    let mut gpu = NvdecVideoDecoder::new(&s, dawnsight_engine::OutputPrefs { gpu_bgra: true, ..Default::default() }).unwrap();
     let mut cpu = NvdecVideoDecoder::new(&s, Default::default()).unwrap();
     let sizes = [None, Some((200, 112)), Some((120, 68))];
     let (mut packets, mut checked) = (0usize, 0);
@@ -624,13 +624,13 @@ fn the_player_converts_on_the_gpu() {
     if !gpu() {
         return;
     }
-    let config = alhazen_core::PlayerConfig {
-        clock: Some(std::sync::Arc::new(alhazen_core::clock::MockClock::new())),
-        audio_output: alhazen_core::audio::AudioOutputConfig::Disabled,
+    let config = dawnsight_engine::PlayerConfig {
+        clock: Some(std::sync::Arc::new(dawnsight_engine::clock::MockClock::new())),
+        audio_output: dawnsight_engine::audio::AudioOutputConfig::Disabled,
         backend_order: Some(vec!["nvdec"]),
         ..Default::default()
     };
-    let player = alhazen_core::Player::open(Source::parse(&fixture("hdr_pq.mkv")).unwrap(), config).unwrap();
+    let player = dawnsight_engine::Player::open(Source::parse(&fixture("hdr_pq.mkv")).unwrap(), config).unwrap();
     let start = std::time::Instant::now();
     let frame = loop {
         if let Some(f) = player.current_frame() {
@@ -639,9 +639,9 @@ fn the_player_converts_on_the_gpu() {
         assert!(start.elapsed() < Duration::from_secs(5), "no frame");
         std::thread::sleep(Duration::from_millis(2));
     };
-    assert!(matches!(frame, alhazen_core::VideoFrame::Bgra { .. }));
+    assert!(matches!(frame, dawnsight_engine::VideoFrame::Bgra { .. }));
     let stats = player.stats();
-    assert_eq!((stats.video_backend, stats.conversion, stats.hdr), (Some("nvdec"), "gpu", alhazen_core::Transfer::Pq));
+    assert_eq!((stats.video_backend, stats.conversion, stats.hdr), (Some("nvdec"), "gpu", dawnsight_engine::Transfer::Pq));
 }
 
 /// `name`'s pictures as DMA-BUF (`OutputPrefs::dmabuf`), each mapped and unpacked to I420, while
@@ -650,7 +650,7 @@ fn decode_dmabuf(name: &str) -> Vec<(u32, u32, Vec<u8>)> {
     use std::os::fd::AsRawFd;
     let mut d = demuxer(name);
     let s = video(d.as_ref());
-    let prefs = alhazen_core::OutputPrefs { dmabuf: true, ..Default::default() };
+    let prefs = dawnsight_engine::OutputPrefs { dmabuf: true, ..Default::default() };
     let mut dec = NvdecVideoDecoder::new(&s, prefs).unwrap();
     let (mut out, mut held) = (vec![], std::collections::VecDeque::new());
     let mut take = |frame: DecodedFrame| {
@@ -719,7 +719,7 @@ fn dmabuf_pictures_match_the_copied_ones() {
         assert_eq!(exported.len(), copied.len(), "{name}: frames");
         for (i, ((w, h, i420), f)) in exported.iter().zip(&copied).enumerate() {
             assert_eq!((*w, *h), (f.width, f.height), "{name} frame {i}: size");
-            let alhazen_core::decode::YuvPlanes::U8(planes) = &f.planes else { panic!("8-bit") };
+            let dawnsight_engine::decode::YuvPlanes::U8(planes) = &f.planes else { panic!("8-bit") };
             assert!(*i420 == planes.concat(), "{name} frame {i}: pixels differ from the copied picture");
         }
     }

@@ -5,13 +5,13 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alhazen_core::audio::AudioOutputConfig;
-use alhazen_core::clock::MockClock;
-use alhazen_core::{FrameFormat, Player, PlayerConfig, Source, VideoFrame};
+use dawnsight_engine::audio::AudioOutputConfig;
+use dawnsight_engine::clock::MockClock;
+use dawnsight_engine::{FrameFormat, Player, PlayerConfig, Source, VideoFrame};
 
 #[test]
 fn ptx_load_failure_falls_back_to_cpu() {
-    if !alhazen_core::nvdec::available() {
+    if !dawnsight_engine::nvdec::available() {
         return eprintln!("skipped: no NVDEC on this machine");
     }
     // SAFETY: set before any thread of this test binary reads the environment.

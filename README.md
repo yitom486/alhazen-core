@@ -1,22 +1,27 @@
-# alhazen-core
+# dawnsight-engine
 
-[![crates.io](https://img.shields.io/crates/v/alhazen-core.svg)](https://crates.io/crates/alhazen-core)
-[![docs.rs](https://img.shields.io/docsrs/alhazen-core)](https://docs.rs/alhazen-core)
-[![CI](https://github.com/alhazen-rs/alhazen-core/actions/workflows/ci.yml/badge.svg)](https://github.com/alhazen-rs/alhazen-core/actions/workflows/ci.yml)
+Dawnsight maintains this independent fork of [alhazen-core 0.9.2](https://github.com/alhazen-rs/alhazen-core)
+under Apache-2.0. Its version numbers follow a separate release series. Changes include
+native audio decoders, track and device recovery, subtitle extraction, seeking and
+software H.264/HEVC playback. See [NOTICE](NOTICE) for attribution.
+
+[![crates.io](https://img.shields.io/crates/v/dawnsight-engine.svg)](https://crates.io/crates/dawnsight-engine)
+[![docs.rs](https://img.shields.io/docsrs/dawnsight-engine)](https://docs.rs/dawnsight-engine)
+[![CI](https://github.com/yitom486/alhazen-core/actions/workflows/ci.yml/badge.svg)](https://github.com/yitom486/alhazen-core/actions/workflows/ci.yml)
 
 **A native media engine for Rust.** Give it a file or a URL; it hands you video frames on time
 and plays the sound. Pure-Rust decoders everywhere, the operating system's GPU decoders where
 available, and no GStreamer, bundled ffmpeg or browser engine.
 
-alhazen-core has no UI dependency. Use it to build a video player in any toolkit: GPUI (see
+dawnsight-engine has no UI dependency. Use it to build a video player in any toolkit: GPUI (see
 [alhazen-gpui](https://github.com/alhazen-rs/alhazen-gpui)), egui, iced, Slint, a game engine,
 or your own renderer.
 
-> Named after **Ibn al-Haytham** (Alhazen, c. 965–1040), whose *Book of Optics* first
+> The upstream project was named after **Ibn al-Haytham** (Alhazen, c. 965–1040), whose *Book of Optics* first
 > explained how images form, the science behind every camera and screen.
 
 ```rust
-use alhazen_core::{Player, PlayerConfig, Source};
+use dawnsight_engine::{Player, PlayerConfig, Source};
 
 let player = Player::open(Source::parse("https://example.com/movie.mkv")?, PlayerConfig::default())?;
 player.play();
@@ -86,9 +91,12 @@ if let Some(frame) = player.current_frame() { /* draw it */ }
 
 ## Getting started
 
+For a Git checkout, select the package `dawnsight-engine` from the fork and pin
+the commit you tested. For the crates.io release, use the following configuration.
+
 ```toml
 [dependencies]
-alhazen-core = "0.9"
+dawnsight-engine = "0.1"
 
 # Decoding unoptimized is many times slower than real time: optimize the decoders even in
 # debug builds.
@@ -100,9 +108,9 @@ opt-level = 3
 
 ```rust
 use std::time::Duration;
-use alhazen_core::{Player, PlayerConfig, PlayerEvent, Source, VideoFrame};
+use dawnsight_engine::{Player, PlayerConfig, PlayerEvent, Source, VideoFrame};
 
-fn main() -> alhazen_core::Result<()> {
+fn main() -> dawnsight_engine::Result<()> {
     let player = Player::open(Source::parse("movie.mkv")?, PlayerConfig::default())?;
     let events = player.events(); // crossbeam Receiver<PlayerEvent>
     player.play();
@@ -200,7 +208,7 @@ lines for the player entity and the element.
 Parse a sidecar once, then query it at the player's media position on each redraw:
 
 ```rust
-use alhazen_core::subtitle::SubtitleTrack;
+use dawnsight_engine::subtitle::SubtitleTrack;
 
 // Format (SRT, WebVTT, or ASS/SSA) and encoding (UTF-8, UTF-16, or legacy ones such as
 // Windows-1256 or GBK) are detected from the file's content.
@@ -427,12 +435,12 @@ embedded cover (still encoded, with its MIME type) from ID3v2/ID3v1, Vorbis comm
 pictures, MP4 `ilst`, Matroska tags and attachments, and RIFF INFO.
 
 ```rust,no_run
-# use alhazen_core::{Player, PlayerConfig, Source};
+# use dawnsight_engine::{Player, PlayerConfig, Source};
 let player = Player::open(Source::parse("song.mp3")?, PlayerConfig::default())?;
 if let Some(m) = player.metadata() {
     println!("{} — {}", m.artist.as_deref().unwrap_or("?"), m.title.as_deref().unwrap_or("?"));
 }
-# Ok::<(), alhazen_core::Error>(())
+# Ok::<(), dawnsight_engine::Error>(())
 ```
 
 ### Video
@@ -591,7 +599,7 @@ point. Seeking passes through `Buffering`.
 | Variable | Effect |
 |---|---|
 | `ALHAZEN_FFMPEG=/path/to/ffmpeg` | The ffmpeg program to use (when `PlayerConfig::ffmpeg.path` isn't set). |
-| `RUST_LOG=alhazen_core=debug` | Library logging through the `log` crate, with any logger. |
+| `RUST_LOG=dawnsight_engine=debug` | Library logging through the `log` crate, with any logger. |
 | `ALHAZEN_VAAPI_ANY_DRIVER=1` | Use any VA-API driver, NVIDIA's too (to test the `vaapi` backend on an NVIDIA machine). |
 
 ## Platform requirements
@@ -656,7 +664,7 @@ VP9_VECTORS_DIR=target/vp9-vectors cargo test --release --test vp9_conformance
 ## License
 
 Apache License, Version 2.0 ([LICENSE](LICENSE)). If you distribute software that contains
-alhazen-core, include the [NOTICE](NOTICE) text (Apache-2.0 §4(d)), for example in an "About" or
+dawnsight-engine, include the [NOTICE](NOTICE) text (Apache-2.0 §4(d)), for example in an "About" or
 "Licenses" screen.
 
 The optional H.26x decoders use [rust_h264 0.6.1](https://github.com/roticv/rust_h264)
@@ -669,4 +677,4 @@ some countries, and rusty_aac's licence grants no patent rights. Apps with that 
 off `native-aac`. The Dawnsight build does not invoke FFmpeg. Review the licensing of any
 separately enabled external backend before distribution.
 
-Part of [Alhazen](https://github.com/alhazen-rs).
+Based on [Alhazen](https://github.com/alhazen-rs). This fork is maintained independently by Dawnsight.

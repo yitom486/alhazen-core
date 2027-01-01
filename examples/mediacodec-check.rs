@@ -12,11 +12,11 @@ fn main() {
 
 #[cfg(all(target_os = "android", feature = "mediacodec", feature = "native"))]
 fn main() {
-    use alhazen_core::Source;
-    use alhazen_core::mediacodec::{MediaCodecVideoDecoder, is_software};
-    use alhazen_core::backend::Registry;
-    use alhazen_core::decode::{DecodedFrame, VideoDecoder, YuvPlanes};
-    use alhazen_core::demux::StreamKind;
+    use dawnsight_engine::Source;
+    use dawnsight_engine::mediacodec::{MediaCodecVideoDecoder, is_software};
+    use dawnsight_engine::backend::Registry;
+    use dawnsight_engine::decode::{DecodedFrame, VideoDecoder, YuvPlanes};
+    use dawnsight_engine::demux::StreamKind;
     use md5::{Digest, Md5};
 
     fn fail(why: impl std::fmt::Display) -> ! {
@@ -43,10 +43,10 @@ fn main() {
     let path = std::env::args().nth(1).expect("usage: mediacodec-check <file>");
     let source = Source::parse(&path).expect("source");
     let mut src = source.open().expect("open");
-    let format = alhazen_core::demux::probe(src.as_mut()).expect("probe").expect("not a media file");
+    let format = dawnsight_engine::demux::probe(src.as_mut()).expect("probe").expect("not a media file");
     let mut demuxer = Registry::empty_with_native().open_demuxer(&source, format, src, None).expect("demuxer");
     let stream = demuxer.streams().iter().find(|s| s.kind == StreamKind::Video).cloned().expect("no video");
-    let prefs = alhazen_core::output::OutputPrefs { ten_bit: std::env::var_os("ALHAZEN_TEN_BIT").is_some(), ..Default::default() };
+    let prefs = dawnsight_engine::output::OutputPrefs { ten_bit: std::env::var_os("ALHAZEN_TEN_BIT").is_some(), ..Default::default() };
     let mut decoder = MediaCodecVideoDecoder::new(&stream, prefs).unwrap_or_else(|e| fail(e));
     let started = std::time::Instant::now();
     let mut count = 0usize;

@@ -133,16 +133,16 @@ impl Default for PlayerConfig {
 /// How to get a decoder for a codec the build cannot play, for warnings.
 fn codec_hint(codec: &demux::Codec) -> &'static str {
     match codec {
-        demux::Codec::Aac => " (install ffmpeg, or enable alhazen-core's default `native-aac` feature)",
-        demux::Codec::Mp3 => " (install ffmpeg, or enable alhazen-core's default `native-mp3` feature)",
+        demux::Codec::Aac => " (install ffmpeg, or enable dawnsight-engine's default `native-aac` feature)",
+        demux::Codec::Mp3 => " (install ffmpeg, or enable dawnsight-engine's default `native-mp3` feature)",
         #[cfg(not(feature = "native-truehd"))]
         demux::Codec::TrueHd => " (experimental native-truehd disabled)",
         #[cfg(not(feature = "native-dts"))]
-        demux::Codec::Dts => " (enable alhazen-core's `native-dts` feature)",
+        demux::Codec::Dts => " (enable dawnsight-engine's `native-dts` feature)",
         #[cfg(not(feature = "native-alac"))]
-        demux::Codec::Alac => " (enable alhazen-core's `native-alac` feature)",
+        demux::Codec::Alac => " (enable dawnsight-engine's `native-alac` feature)",
         #[cfg(not(feature = "native-ac3"))]
-        demux::Codec::Ac3 | demux::Codec::Eac3 => " (enable alhazen-core's `native-ac3` feature)",
+        demux::Codec::Ac3 | demux::Codec::Eac3 => " (enable dawnsight-engine's `native-ac3` feature)",
         demux::Codec::H264 | demux::Codec::Hevc => " (install ffmpeg)",
         _ => "",
     }
@@ -830,12 +830,12 @@ impl Player {
     /// Tags and cover art (title, artist, album, …), when the file has any.
     ///
     /// ```no_run
-    /// # use alhazen_core::{Player, PlayerConfig, Source};
+    /// # use dawnsight_engine::{Player, PlayerConfig, Source};
     /// let player = Player::open(Source::parse("song.mp3")?, PlayerConfig::default())?;
     /// if let Some(m) = player.metadata() {
     ///     println!("{} — {}", m.artist.as_deref().unwrap_or("?"), m.title.as_deref().unwrap_or("?"));
     /// }
-    /// # Ok::<(), alhazen_core::Error>(())
+    /// # Ok::<(), dawnsight_engine::Error>(())
     /// ```
     pub fn metadata(&self) -> Option<Metadata> {
         self.metadata.clone()

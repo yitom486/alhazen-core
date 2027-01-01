@@ -2,8 +2,8 @@
 
 use std::time::Duration;
 
-use alhazen_core::demux::{Packet, TimedPacket};
-use alhazen_core::subtitle::pgs::{Decoder, SupReader, Track};
+use dawnsight_engine::demux::{Packet, TimedPacket};
+use dawnsight_engine::subtitle::pgs::{Decoder, SupReader, Track};
 
 fn segment(kind: u8, data: &[u8]) -> Vec<u8> {
     let mut out = vec![kind];
@@ -265,11 +265,11 @@ fn index_rejects_truncated_sets_and_recovers_at_independent_compositions() {
 #[cfg(feature = "native")]
 #[test]
 fn graphics_and_styled_text_follow_the_audio_clock_across_speed_changes() {
-    use alhazen_core::audio::{AudioOutputConfig, NullOutput};
-    use alhazen_core::demux::WavDemuxer;
-    use alhazen_core::source::MemorySource;
-    use alhazen_core::subtitle::ass;
-    use alhazen_core::{Player, PlayerConfig};
+    use dawnsight_engine::audio::{AudioOutputConfig, NullOutput};
+    use dawnsight_engine::demux::WavDemuxer;
+    use dawnsight_engine::source::MemorySource;
+    use dawnsight_engine::subtitle::ass;
+    use dawnsight_engine::{Player, PlayerConfig};
     use std::time::Instant;
 
     // Three seconds of silent, mono 16-bit PCM at 48 kHz.

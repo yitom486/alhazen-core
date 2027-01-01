@@ -5,12 +5,12 @@
 use std::path::Path;
 use std::time::Duration;
 
-use alhazen_core::backend::Registry;
-use alhazen_core::decode::{
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::decode::{
     ColorMatrix, DecodedFrame, PixelLayout, VideoDecoder, YuvFrame, YuvPlanes,
 };
-use alhazen_core::demux::{self, Demuxer, Packet, StreamKind};
-use alhazen_core::{OutputPrefs, Source, Transfer};
+use dawnsight_engine::demux::{self, Demuxer, Packet, StreamKind};
+use dawnsight_engine::{OutputPrefs, Source, Transfer};
 use md5::{Digest, Md5};
 
 struct Video {
@@ -233,7 +233,7 @@ fn indexed_preroll_keeps_the_right_picture_and_all_following_frames() {
 #[cfg(all(target_os = "linux", feature = "nvdec"))]
 #[test]
 fn nvdec_preroll_keeps_the_right_picture_and_all_following_frames() {
-    if !alhazen_core::nvdec::available() {
+    if !dawnsight_engine::nvdec::available() {
         eprintln!("skipped: no NVDEC on this machine");
         return;
     }
@@ -250,7 +250,7 @@ fn nvdec_preroll_keeps_the_right_picture_and_all_following_frames() {
             ..Default::default()
         };
         video.decoder =
-            Box::new(alhazen_core::nvdec::NvdecVideoDecoder::new(stream, prefs).unwrap());
+            Box::new(dawnsight_engine::nvdec::NvdecVideoDecoder::new(stream, prefs).unwrap());
         check_seek_preroll(video);
     }
 }

@@ -4,14 +4,14 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alhazen_core::audio::{AudioOutputConfig, NullOutput};
-use alhazen_core::backend::{Backend, Registry};
-use alhazen_core::decode::{AudioBuffer, AudioDecoder, VideoDecoder};
-use alhazen_core::demux::ContainerFormat;
-use alhazen_core::demux::{Codec, Demuxer, Packet, PcmFormat, StreamInfo, StreamKind};
-use alhazen_core::source::MediaSource;
-use alhazen_core::subtitle::{SubtitleCodec, SubtitleTrackInfo};
-use alhazen_core::{Player, PlayerConfig, PlayerState, Result};
+use dawnsight_engine::audio::{AudioOutputConfig, NullOutput};
+use dawnsight_engine::backend::{Backend, Registry};
+use dawnsight_engine::decode::{AudioBuffer, AudioDecoder, VideoDecoder};
+use dawnsight_engine::demux::ContainerFormat;
+use dawnsight_engine::demux::{Codec, Demuxer, Packet, PcmFormat, StreamInfo, StreamKind};
+use dawnsight_engine::source::MediaSource;
+use dawnsight_engine::subtitle::{SubtitleCodec, SubtitleTrackInfo};
+use dawnsight_engine::{Player, PlayerConfig, PlayerState, Result};
 
 struct StereoTracks {
     streams: Vec<StreamInfo>,
@@ -46,7 +46,7 @@ impl Backend for BrokenAudio {
         &self,
         _: &StreamInfo,
         _: usize,
-        _: alhazen_core::OutputPrefs,
+        _: dawnsight_engine::OutputPrefs,
     ) -> Result<Box<dyn VideoDecoder>> {
         unreachable!()
     }
@@ -60,7 +60,7 @@ impl Backend for BrokenAudio {
 
 impl AudioDecoder for BrokenAudio {
     fn send_packet(&mut self, _: &Packet) -> Result<()> {
-        Err(alhazen_core::Error::Decode("unsupported bitstream".into()))
+        Err(dawnsight_engine::Error::Decode("unsupported bitstream".into()))
     }
     fn receive_samples(&mut self) -> Result<Option<AudioBuffer>> {
         Ok(None)
@@ -89,7 +89,7 @@ fn decoder_failure_keeps_the_selected_track_and_recovers_once_per_selection() {
     check_channel(&out, 0);
     assert_eq!(player.selected_audio_track(), Some(42));
     let switches = player.events().try_iter().filter(|event| matches!(
-        event, alhazen_core::PlayerEvent::Warning(msg) if msg.contains("from broken to native")
+        event, dawnsight_engine::PlayerEvent::Warning(msg) if msg.contains("from broken to native")
     )).count();
     assert_eq!(switches, 2);
 }
@@ -282,7 +282,7 @@ fn video_prefers_another_default_without_reordering_the_streams() {
         .push(StreamInfo::new(55, StreamKind::Video, Codec::Vp9));
     let config = PlayerConfig {
         registry: Some(Arc::new(
-            alhazen_core::backend::Registry::empty_with_native(),
+            dawnsight_engine::backend::Registry::empty_with_native(),
         )),
         audio_output: AudioOutputConfig::Null(NullOutput::new(48_000, 2)),
         ..Default::default()
@@ -293,7 +293,7 @@ fn video_prefers_another_default_without_reordering_the_streams() {
     assert_eq!(player.streams()[0].id, 42);
     assert_eq!(player.streams()[1].id, 90);
     assert!(player.events().try_iter().any(|event| matches!(
-        event, alhazen_core::PlayerEvent::Warning(msg) if msg.contains("audio track 90")
+        event, dawnsight_engine::PlayerEvent::Warning(msg) if msg.contains("audio track 90")
     )));
 }
 

@@ -4,7 +4,7 @@
 //! No playback clock, text conversion or rendering is involved.
 //!
 //! ```
-//! use alhazen_core::{Result, demux::Demuxer, subtitle::pgs::{Decoder, Display}};
+//! use dawnsight_engine::{Result, demux::Demuxer, subtitle::pgs::{Decoder, Display}};
 //!
 //! fn read_track(reader: &mut dyn Demuxer, id: u32, mut show: impl FnMut(Display)) -> Result<()> {
 //!     let mut decoder = Decoder::default();

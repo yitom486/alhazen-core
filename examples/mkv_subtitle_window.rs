@@ -3,7 +3,7 @@
 //! ignore stale messages on receipt, and replace all preview data at completion.
 use std::time::Duration;
 
-use alhazen_core::{
+use dawnsight_engine::{
     Error, Result,
     demux::{Demuxer, MatroskaDemuxer},
     source::FileSource,

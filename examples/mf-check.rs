@@ -16,12 +16,12 @@ fn main() {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering::Relaxed};
     use std::time::{Duration, Instant};
-    use alhazen_core::backend::Registry;
-    use alhazen_core::decode::{AudioDecoder, DecodedFrame, VideoDecoder};
-    use alhazen_core::demux::StreamKind;
-    use alhazen_core::hw::select::HwCodec;
-    use alhazen_core::mf::{MfAudioDecoder, MfVideoDecoder};
-    use alhazen_core::Source;
+    use dawnsight_engine::backend::Registry;
+    use dawnsight_engine::decode::{AudioDecoder, DecodedFrame, VideoDecoder};
+    use dawnsight_engine::demux::StreamKind;
+    use dawnsight_engine::hw::select::HwCodec;
+    use dawnsight_engine::mf::{MfAudioDecoder, MfVideoDecoder};
+    use dawnsight_engine::Source;
 
     if std::env::args().nth(1).as_deref() == Some("--native-type") {
         native_types(&std::env::args().nth(2).expect("usage: mf-check --native-type <file>"));
@@ -54,7 +54,7 @@ fn main() {
             let progress = p2;
             let source = Source::parse(&path).map_err(|e| e.to_string())?;
             let mut src = source.open().map_err(|e| e.to_string())?;
-            let format = alhazen_core::demux::probe(src.as_mut()).map_err(|e| e.to_string())?.ok_or("not a media file")?;
+            let format = dawnsight_engine::demux::probe(src.as_mut()).map_err(|e| e.to_string())?.ok_or("not a media file")?;
             let mut d = Registry::empty_with_native().open_demuxer(&source, format, src, None).map_err(|e| e.to_string())?;
             let s = d.streams().iter().find(|s| s.kind == kind).cloned().ok_or("no such track")?;
             let codec = HwCodec::of(&s).ok_or("not a Media Foundation codec")?;
@@ -172,7 +172,7 @@ fn processor_checks(dir: &str, dump: Option<&str>) -> u32 {
             Ok(Ok(Outcome::Unavailable)) => println!("SKIP (no D3D11 video processor here)"),
             Ok(Ok(Outcome::CpuFallback)) => println!("PASS (this driver's picture differs: the stream uses the CPU path)"),
             Ok(Ok(Outcome::Converted(bgra, size, y))) => {
-                let want = hint.and_then(|h| alhazen_core::scale::fit_within(y.width, y.height, h)).unwrap_or((y.width, y.height));
+                let want = hint.and_then(|h| dawnsight_engine::scale::fit_within(y.width, y.height, h)).unwrap_or((y.width, y.height));
                 let reference = cpu_reference(&y, size);
                 let db = psnr(&bgra, &reference);
                 if let Some(dump) = dump {
@@ -215,7 +215,7 @@ fn processor_checks(dir: &str, dump: Option<&str>) -> u32 {
 #[cfg(all(windows, feature = "media-foundation", feature = "native"))]
 enum Outcome {
     /// BGRA, its size and the same picture as YUV.
-    Converted(Vec<u8>, (u32, u32), Box<alhazen_core::decode::YuvFrame>),
+    Converted(Vec<u8>, (u32, u32), Box<dawnsight_engine::decode::YuvFrame>),
     /// The decoder's check rejected the driver's picture or the conversion failed.
     CpuFallback,
     /// No GPU decoding or no video processor here.
@@ -226,16 +226,16 @@ enum Outcome {
 /// (with `hint`) and once as YUV for the CPU path.
 #[cfg(all(windows, feature = "media-foundation", feature = "native"))]
 fn processor_and_cpu(path: &str, hint: Option<(u32, u32)>) -> Result<Outcome, String> {
-    use alhazen_core::backend::Registry;
-    use alhazen_core::decode::{DecodedFrame, VideoDecoder};
-    use alhazen_core::demux::StreamKind;
-    use alhazen_core::hw::select::HwCodec;
-    use alhazen_core::mf::MfVideoDecoder;
-    use alhazen_core::Source;
+    use dawnsight_engine::backend::Registry;
+    use dawnsight_engine::decode::{DecodedFrame, VideoDecoder};
+    use dawnsight_engine::demux::StreamKind;
+    use dawnsight_engine::hw::select::HwCodec;
+    use dawnsight_engine::mf::MfVideoDecoder;
+    use dawnsight_engine::Source;
 
     let source = Source::parse(path).map_err(|e| e.to_string())?;
     let mut src = source.open().map_err(|e| e.to_string())?;
-    let format = alhazen_core::demux::probe(src.as_mut()).map_err(|e| e.to_string())?.ok_or("not a media file")?;
+    let format = dawnsight_engine::demux::probe(src.as_mut()).map_err(|e| e.to_string())?.ok_or("not a media file")?;
     let mut d = Registry::empty_with_native().open_demuxer(&source, format, src, None).map_err(|e| e.to_string())?;
     let s = d.streams().iter().find(|s| s.kind == StreamKind::Video).cloned().ok_or("no video track")?;
     let codec = HwCodec::of(&s).ok_or("not a Media Foundation codec")?;
@@ -260,7 +260,7 @@ fn processor_and_cpu(path: &str, hint: Option<(u32, u32)>) -> Result<Outcome, St
         c = c.or(cpu.receive_frame().map_err(|e| e.to_string())?);
     }
     let Some(DecodedFrame::Yuv(mut y)) = c else { return Err("the CPU path gave no YUV frame".into()) };
-    y.color.apply_stream(&alhazen_core::color::StreamColor::of(&s));
+    y.color.apply_stream(&dawnsight_engine::color::StreamColor::of(&s));
     match g {
         Some(DecodedFrame::Bgra { width, height, bgra, .. }) => Ok(Outcome::Converted(bgra.to_vec(), (width, height), Box::new(y))),
         _ if gpu.gpu_fallback() => Ok(Outcome::CpuFallback),
@@ -271,11 +271,11 @@ fn processor_and_cpu(path: &str, hint: Option<(u32, u32)>) -> Result<Outcome, St
 
 /// The CPU path's full-size BGRA, scaled to `size` in RGB (see `tests/nvdec.rs`).
 #[cfg(all(windows, feature = "media-foundation", feature = "native"))]
-fn cpu_reference(y: &alhazen_core::decode::YuvFrame, size: (u32, u32)) -> Vec<u8> {
+fn cpu_reference(y: &dawnsight_engine::decode::YuvFrame, size: (u32, u32)) -> Vec<u8> {
     use fast_image_resize::images::{Image, ImageRef};
     use fast_image_resize::{FilterType, PixelType, ResizeAlg, ResizeOptions, Resizer};
     let mut full = Vec::new();
-    alhazen_core::convert::frame_to_bgra(y, &mut full).unwrap();
+    dawnsight_engine::convert::frame_to_bgra(y, &mut full).unwrap();
     if size == (y.width, y.height) {
         return full;
     }

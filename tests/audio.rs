@@ -5,8 +5,8 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alhazen_core::audio::{AudioOutputConfig, NullOutput};
-use alhazen_core::{Player, PlayerConfig, PlayerEvent, PlayerState, Source};
+use dawnsight_engine::audio::{AudioOutputConfig, NullOutput};
+use dawnsight_engine::{Player, PlayerConfig, PlayerEvent, PlayerState, Source};
 
 const RATE: u32 = 48_000;
 
@@ -202,7 +202,7 @@ fn aac_audio_only_m4a_plays() {
 fn without_ffmpeg() -> PlayerConfig {
     PlayerConfig {
         audio_output: AudioOutputConfig::Null(NullOutput::new(RATE, 2)),
-        registry: Some(Arc::new(alhazen_core::backend::Registry::empty_with_native())),
+        registry: Some(Arc::new(dawnsight_engine::backend::Registry::empty_with_native())),
         ..Default::default()
     }
 }
@@ -319,15 +319,15 @@ fn audio_after_a_seek_onto_a_keyframe_is_already_converged() {
     // Opus needs 80 ms of pre-roll. Seeking exactly onto the 1.0 s keyframe must still give the
     // same audio as decoding straight through. Reference: the decoder's own output at 1.0 s.
     let reference = {
-        let mut d = alhazen_core::demux::MatroskaDemuxer::open(Box::new(
-            alhazen_core::source::FileSource::open(format!("{}/tests/fixtures/av1_with_audio.webm", env!("CARGO_MANIFEST_DIR")))
+        let mut d = dawnsight_engine::demux::MatroskaDemuxer::open(Box::new(
+            dawnsight_engine::source::FileSource::open(format!("{}/tests/fixtures/av1_with_audio.webm", env!("CARGO_MANIFEST_DIR")))
                 .unwrap(),
         ))
         .unwrap();
-        use alhazen_core::decode::AudioDecoder;
-        use alhazen_core::demux::{Demuxer, StreamKind};
+        use dawnsight_engine::decode::AudioDecoder;
+        use dawnsight_engine::demux::{Demuxer, StreamKind};
         let a = d.streams().iter().find(|s| s.kind == StreamKind::Audio).unwrap().clone();
-        let mut dec = alhazen_core::decode::OpusAudioDecoder::new(&a).unwrap();
+        let mut dec = dawnsight_engine::decode::OpusAudioDecoder::new(&a).unwrap();
         let mut mono = Vec::new();
         while let Some(p) = d.next_packet().unwrap() {
             if p.stream == a.id {

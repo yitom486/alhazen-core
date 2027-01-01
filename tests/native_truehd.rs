@@ -1,6 +1,6 @@
 #![cfg(feature = "native")]
-use alhazen_core::backend::Registry;
-use alhazen_core::demux::{Codec, StreamInfo, StreamKind};
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::demux::{Codec, StreamInfo, StreamKind};
 
 fn track() -> StreamInfo {
     let codec = Codec::from_matroska_id("A_TRUEHD");
@@ -22,7 +22,7 @@ fn registry_requires_explicit_opt_in() {
 #[cfg(feature = "native-truehd")]
 mod native {
     use super::*;
-    use alhazen_core::demux::Packet;
+    use dawnsight_engine::demux::Packet;
     use std::time::Duration;
     use truehd::process::EXAMPLE_DATA;
 

@@ -38,7 +38,7 @@ pub struct Line<'a> {
 /// Drawings, karaoke timing and animated style transforms are omitted.
 ///
 /// ```
-/// use alhazen_core::subtitle::ass::Track;
+/// use dawnsight_engine::subtitle::ass::Track;
 /// use std::time::Duration;
 ///
 /// let track = Track::parse("[Events]\nDialogue: 0,0:00:01.00,0:00:03.00,Default,,0,0,0,,{\\an8\\b1}Hi");
@@ -85,7 +85,7 @@ impl Track {
     /// stays at the last consumed element. Pass `|| false` to read to EOF.
     ///
     /// ```
-    /// use alhazen_core::{Result, demux::Demuxer, subtitle::ass::{RawLimits, Track}};
+    /// use dawnsight_engine::{Result, demux::Demuxer, subtitle::ass::{RawLimits, Track}};
     ///
     /// fn inspect(reader: &mut dyn Demuxer, id: u32) -> Result<()> {
     ///     if let Some(result) = Track::extract_with_raw(reader, id, RawLimits::default(), || false)? {

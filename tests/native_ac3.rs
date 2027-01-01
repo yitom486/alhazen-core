@@ -6,11 +6,11 @@ use std::process::Command;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alhazen_core::audio::{AudioOutputConfig, NullOutput};
-use alhazen_core::backend::Registry;
-use alhazen_core::demux::{Demuxer, MatroskaDemuxer, StreamKind};
-use alhazen_core::source::FileSource;
-use alhazen_core::{Player, PlayerConfig, Source};
+use dawnsight_engine::audio::{AudioOutputConfig, NullOutput};
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::demux::{Demuxer, MatroskaDemuxer, StreamKind};
+use dawnsight_engine::source::FileSource;
+use dawnsight_engine::{Player, PlayerConfig, Source};
 
 #[test]
 fn stereo_and_surround_decode_in_wave_order() {

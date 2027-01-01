@@ -3,7 +3,7 @@
 //! playback speed change.
 //!
 //! ```
-//! use alhazen_core::subtitle::SubtitleTrack;
+//! use dawnsight_engine::subtitle::SubtitleTrack;
 //! use std::time::Duration;
 //!
 //! let track = SubtitleTrack::parse("WEBVTT\n\n00:01.000 --> 00:03.000\nHello!\n");

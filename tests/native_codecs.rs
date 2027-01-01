@@ -4,10 +4,10 @@
 
 use std::process::Command;
 
-use alhazen_core::Source;
-use alhazen_core::backend::Registry;
-use alhazen_core::decode::{DecodedFrame, PixelLayout, YuvFrame};
-use alhazen_core::demux::StreamKind;
+use dawnsight_engine::Source;
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::decode::{DecodedFrame, PixelLayout, YuvFrame};
+use dawnsight_engine::demux::StreamKind;
 
 fn fixture(name: &str) -> String {
     format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))
@@ -17,7 +17,7 @@ fn fixture(name: &str) -> String {
 fn native_first_frame(name: &str) -> YuvFrame {
     let source = Source::parse(&fixture(name)).unwrap();
     let mut src = source.open().unwrap();
-    let format = alhazen_core::demux::probe(src.as_mut()).unwrap().unwrap();
+    let format = dawnsight_engine::demux::probe(src.as_mut()).unwrap().unwrap();
     // The native decoders themselves: a platform backend (VideoToolbox) may take these otherwise.
     let registry = Registry::empty_with_native();
     let mut demuxer = registry.open_demuxer(&source, format, src, None).unwrap();
@@ -123,7 +123,7 @@ fn prores_4444_interlaced_partial_macroblock_row_matches_ffmpeg() {
 
 #[test]
 fn hdr_frames_carry_their_colour_description() {
-    use alhazen_core::{Primaries, Transfer};
+    use dawnsight_engine::{Primaries, Transfer};
     let f = native_first_frame("hdr_pq_av1.mkv");
     assert_eq!((f.color.transfer, f.color.primaries), (Transfer::Pq, Primaries::Bt2020));
     let hdr = f.color.hdr.expect("mastering metadata reaches the frame");

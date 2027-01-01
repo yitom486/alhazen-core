@@ -1,18 +1,18 @@
 [package]
-name = "alhazen-core"
-description = "Native media engine for Rust: plays video and audio from files and HTTP, with pure-Rust and OS (GPU) decoders. UI-agnostic."
-version = "0.9.2"
+name = "dawnsight-engine"
+description = "Dawnsight’s Alhazen fork for Rust: plays video and audio from files and HTTP, with pure-Rust and OS (GPU) decoders. UI-agnostic."
+version = "0.1.0"
 edition = "2024"
 license = "Apache-2.0"
 rust-version = "1.95"
-repository = "https://github.com/alhazen-rs/alhazen-core"
-homepage = "https://github.com/alhazen-rs"
-documentation = "https://docs.rs/alhazen-core"
+repository = "https://github.com/yitom486/alhazen-core"
+homepage = "https://github.com/yitom486/dawnsight"
+documentation = "https://docs.rs/dawnsight-engine"
 readme = "README.md"
 keywords = ["video", "audio", "media", "player", "decoder"]
 categories = ["multimedia::video", "multimedia::audio", "multimedia"]
 # Test fixtures and scripts stay in the repository (crates.io packages must be small).
-include = ["src/**", "examples/**", "LICENSE", "NOTICE", "README.md"]
+include = ["src/**", "examples/**", "/LICENSE", "/NOTICE", "/README.md"]
 
 [features]
 default = ["native", "http", "hls", "audio-output", "media-foundation", "nvdec", "vaapi", "videotoolbox", "mediacodec", "native-aac", "native-mp3", "native-ac3", "native-alac", "native-dts", "native-h26x"]
@@ -132,7 +132,7 @@ tiny_http = "0.12"
 url = "2.5"
 
 # Decoders are unusably slow unoptimized (tests play real-time video), so they are optimized
-# even in debug builds. Apps using alhazen-core should do the same (see the README).
+# even in debug builds. Apps using dawnsight-engine should do the same (see the README).
 [profile.dev.package.rav1d]
 opt-level = 3
 

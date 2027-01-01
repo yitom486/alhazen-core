@@ -15,23 +15,23 @@ fn main() {
 
 #[cfg(all(target_os = "linux", feature = "vaapi", feature = "native"))]
 fn main() {
-    use alhazen_core::Source;
-    use alhazen_core::backend::Registry;
-    use alhazen_core::decode::{DecodedFrame, VideoDecoder, YuvPlanes};
-    use alhazen_core::demux::StreamKind;
+    use dawnsight_engine::Source;
+    use dawnsight_engine::backend::Registry;
+    use dawnsight_engine::decode::{DecodedFrame, VideoDecoder, YuvPlanes};
+    use dawnsight_engine::demux::StreamKind;
     use md5::{Digest, Md5};
 
     let path = std::env::args().nth(1).expect("usage: vaapi-check <file>");
     let source = Source::parse(&path).expect("source");
     let mut src = source.open().expect("open");
-    let format = alhazen_core::demux::probe(src.as_mut()).expect("probe").expect("not a media file");
+    let format = dawnsight_engine::demux::probe(src.as_mut()).expect("probe").expect("not a media file");
     let mut demuxer = Registry::empty_with_native().open_demuxer(&source, format, src, None).expect("demuxer");
     let stream = demuxer.streams().iter().find(|s| s.kind == StreamKind::Video).cloned().expect("no video");
     let ten_bit = std::env::var_os("ALHAZEN_TEN_BIT").is_some();
     let dmabuf = std::env::var_os("ALHAZEN_DMABUF").is_some();
-    let prefs = alhazen_core::output::OutputPrefs { ten_bit, dmabuf, ..Default::default() };
+    let prefs = dawnsight_engine::output::OutputPrefs { ten_bit, dmabuf, ..Default::default() };
     let mut held = std::collections::VecDeque::new();
-    let mut decoder = match alhazen_core::vaapi::VaapiVideoDecoder::new(&stream, prefs) {
+    let mut decoder = match dawnsight_engine::vaapi::VaapiVideoDecoder::new(&stream, prefs) {
         Ok(d) => d,
         Err(e) => {
             println!("FAIL: VA-API decoder: {e}");
@@ -90,13 +90,13 @@ fn main() {
 /// A linear NV12/P010 DMA-BUF picture hashed as I420 (as `print` hashes copied pictures), or
 /// `None` when its memory is tiled.
 #[cfg(all(target_os = "linux", feature = "vaapi", feature = "native"))]
-fn dmabuf_md5(d: &alhazen_core::DmaBufFrame, ten_bit: bool) -> Option<String> {
+fn dmabuf_md5(d: &dawnsight_engine::DmaBufFrame, ten_bit: bool) -> Option<String> {
     use md5::{Digest, Md5};
     use std::os::fd::AsRawFd;
     if d.objects().iter().any(|o| o.modifier != 0) {
         return None;
     }
-    let deep = d.drm_format() == alhazen_core::dmabuf::fourcc::P010;
+    let deep = d.drm_format() == dawnsight_engine::dmabuf::fourcc::P010;
     let maps: Vec<&[u8]> = d
         .objects()
         .iter()

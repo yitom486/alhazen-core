@@ -26,55 +26,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "498a34d3cad5f3b23cc217ab489424ebcfffed186e30ad5ac02624e50df2c2b8"
 
 [[package]]
-name = "alhazen-core"
-version = "0.9.2"
-dependencies = [
- "aes",
- "alac",
- "cbc",
- "chardetng",
- "claxon",
- "cpal",
- "crossbeam-channel",
- "encoding_rs",
- "fast_image_resize",
- "lewton",
- "libc",
- "libloading",
- "log",
- "md-5 0.10.6",
- "objc2-audio-toolbox",
- "objc2-core-audio-types",
- "objc2-core-foundation",
- "objc2-core-media",
- "objc2-core-video",
- "objc2-video-toolbox",
- "opus-pure",
- "oxideav-ac3",
- "oxideav-core 0.3.0",
- "oxideav-dts",
- "oxideav-prores",
- "oximedia-codec",
- "rav1d",
- "rayon",
- "re_mp4",
- "rtrb",
- "rubato",
- "rust_h264",
- "rusty_aac",
- "rusty_h265",
- "rusty_mp3",
- "thiserror 2.0.21",
- "tiny_http",
- "truehd",
- "ureq",
- "url",
- "vp9-mt",
- "windows",
- "yuv",
-]
-
-[[package]]
 name = "aligned"
 version = "0.4.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -587,6 +538,55 @@ name = "dasp_sample"
 version = "0.11.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "0c87e182de0887fd5361989c677c4e8f5000cd9491d6d563161a8f3a5519fc7f"
+
+[[package]]
+name = "dawnsight-engine"
+version = "0.1.0"
+dependencies = [
+ "aes",
+ "alac",
+ "cbc",
+ "chardetng",
+ "claxon",
+ "cpal",
+ "crossbeam-channel",
+ "encoding_rs",
+ "fast_image_resize",
+ "lewton",
+ "libc",
+ "libloading",
+ "log",
+ "md-5 0.10.6",
+ "objc2-audio-toolbox",
+ "objc2-core-audio-types",
+ "objc2-core-foundation",
+ "objc2-core-media",
+ "objc2-core-video",
+ "objc2-video-toolbox",
+ "opus-pure",
+ "oxideav-ac3",
+ "oxideav-core 0.3.0",
+ "oxideav-dts",
+ "oxideav-prores",
+ "oximedia-codec",
+ "rav1d",
+ "rayon",
+ "re_mp4",
+ "rtrb",
+ "rubato",
+ "rust_h264",
+ "rusty_aac",
+ "rusty_h265",
+ "rusty_mp3",
+ "thiserror 2.0.21",
+ "tiny_http",
+ "truehd",
+ "ureq",
+ "url",
+ "vp9-mt",
+ "windows",
+ "yuv",
+]
 
 [[package]]
 name = "digest"

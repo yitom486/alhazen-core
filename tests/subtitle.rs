@@ -1,11 +1,11 @@
-//! Public API tests for `alhazen_core::subtitle` (runs under `--no-default-features`).
+//! Public API tests for `dawnsight_engine::subtitle` (runs under `--no-default-features`).
 
 use std::borrow::Cow;
 use std::time::Duration;
 
-use alhazen_core::demux::MatroskaDemuxer;
-use alhazen_core::source::MemorySource;
-use alhazen_core::subtitle::{
+use dawnsight_engine::demux::MatroskaDemuxer;
+use dawnsight_engine::source::MemorySource;
+use dawnsight_engine::subtitle::{
     EmbeddedSubtitleTrack, HlsVttAssembler, SrtError, SubtitleCodec, SubtitleCue, SubtitleError, SubtitleFormat,
     SubtitleScan, SubtitleTrack, SubtitleTrackInfo, VttSegment, VttTimestampMap, extract_track, extract_tracks,
     extract_tracks_matching, parse_vtt_segment_bytes,
@@ -55,7 +55,7 @@ fn parse_bytes_auto_detects_format_and_encoding() {
 
 #[test]
 fn decoding_sidecars_preserves_source_text_before_parsing() {
-    use alhazen_core::subtitle::decode_text;
+    use dawnsight_engine::subtitle::decode_text;
     let text = "1\r\n00:00:01,000 --> 00:00:03,000\r\n<i>日本語・中文</i>\r\n";
     let mut inputs = vec![text.as_bytes().to_vec(), format!("\u{feff}{text}").into_bytes()];
     for bom in [true, false] {
@@ -267,7 +267,7 @@ fn synthetic_mkv_with_extra_blocks(extra: &[u8]) -> Vec<u8> {
 
 #[test]
 fn matroska_ass_uses_codec_private_read_order_and_inferred_end_times() {
-    use alhazen_core::subtitle::ass::Track;
+    use dawnsight_engine::subtitle::ass::Track;
 
     let header = b"[Script Info]\nPlayResX: 640\nPlayResY: 360\n[V4+ Styles]\n\
         Format: Name, Alignment, MarginL, Fontsize\nStyle: Caption,8,12,32\n";
@@ -303,8 +303,8 @@ fn matroska_ass_uses_codec_private_read_order_and_inferred_end_times() {
 
 #[test]
 fn matroska_pgs_uses_composition_timing_across_blocks() {
-    use alhazen_core::demux::Demuxer;
-    use alhazen_core::subtitle::pgs::Decoder;
+    use dawnsight_engine::demux::Demuxer;
+    use dawnsight_engine::subtitle::pgs::Decoder;
 
     let source = MemorySource::new(synthetic_mkv_with_subtitles(), "bitmap.mkv");
     let mut d = MatroskaDemuxer::open(Box::new(source)).unwrap();
@@ -312,8 +312,8 @@ fn matroska_pgs_uses_composition_timing_across_blocks() {
     assert!(!info.is_text());
     let id = info.id;
     let stream = d.streams().iter().find(|s| s.id == id).unwrap();
-    assert_eq!(stream.kind, alhazen_core::demux::StreamKind::Other);
-    assert_eq!(stream.codec, alhazen_core::demux::Codec::Other("S_HDMV/PGS".into()));
+    assert_eq!(stream.kind, dawnsight_engine::demux::StreamKind::Other);
+    assert_eq!(stream.codec, dawnsight_engine::demux::Codec::Other("S_HDMV/PGS".into()));
     let mut decoder = Decoder::default();
     for _ in 0..3 {
         let packet = d.next_packet_for(id).unwrap().unwrap();
@@ -334,7 +334,7 @@ fn matroska_pgs_uses_composition_timing_across_blocks() {
 
 #[test]
 fn indexed_matroska_pgs_expires_at_block_duration_and_can_rewind() {
-    use alhazen_core::subtitle::pgs::Track;
+    use dawnsight_engine::subtitle::pgs::Track;
 
     let source = MemorySource::new(synthetic_mkv_with_subtitles(), "bitmap.mkv");
     let mut d = MatroskaDemuxer::open(Box::new(source)).unwrap();
@@ -352,7 +352,7 @@ fn indexed_matroska_pgs_expires_at_block_duration_and_can_rewind() {
 
 #[test]
 fn short_pgs_replacement_permanently_supersedes_the_previous_display() {
-    use alhazen_core::subtitle::pgs::Track;
+    use dawnsight_engine::subtitle::pgs::Track;
 
     // Reposition the previous object at 1500 ms. PCS and END share a single block.
     let update = [0x16, 0, 19, 7, 128, 4, 56, 0x10, 0, 1, 0, 0, 0, 1, 0, 1, 0, 0, 0, 24, 0, 8, 0x80, 0, 0];
@@ -373,7 +373,7 @@ fn short_pgs_replacement_permanently_supersedes_the_previous_display() {
 
 #[test]
 fn dropping_a_scan_stops_in_a_long_gap_between_subtitles() {
-    use alhazen_core::demux::Demuxer;
+    use dawnsight_engine::demux::Demuxer;
     let entry = |id, kind, codec: &[u8]| {
         ebml_elem(0xAE, &[ebml_uint(0xD7, id), ebml_uint(0x83, kind), ebml_elem(0x86, codec)].concat())
     };
@@ -489,7 +489,7 @@ fn missing_matroska_durations_follow_display_order_on_each_track() {
 
 #[test]
 fn extracting_one_matroska_track_skips_large_unrelated_blocks() {
-    use alhazen_core::source::MediaSource;
+    use dawnsight_engine::source::MediaSource;
     use std::io::{self, Read, Seek, SeekFrom};
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -697,7 +697,7 @@ fn hls_vtt_assembler_public_api_handles_utf8_bom_and_dedup() {
 #[cfg(feature = "native")]
 #[test]
 fn mp4_subtitles_keep_container_order_without_reordering_the_general_stream_list() {
-    use alhazen_core::demux::{Demuxer, Mp4Demuxer};
+    use dawnsight_engine::demux::{Demuxer, Mp4Demuxer};
 
     // Synthetic tx3g tracks with a one-second cue followed by a clearing sample.
     let bytes = include_bytes!("fixtures/text_tracks.mp4").to_vec();
@@ -726,7 +726,7 @@ fn mp4_subtitles_keep_container_order_without_reordering_the_general_stream_list
 #[cfg(feature = "native")]
 #[test]
 fn mp4_extraction_skips_unrelated_payloads() {
-    use alhazen_core::demux::Mp4Demuxer;
+    use dawnsight_engine::demux::Mp4Demuxer;
 
     let mut bytes = include_bytes!("fixtures/text_tracks.mp4").to_vec();
     // Put the first track's only chunk beyond EOF. Reading the second track must
@@ -750,7 +750,7 @@ fn mp4_extraction_skips_unrelated_payloads() {
 #[cfg(feature = "native")]
 #[test]
 fn mp4_duplicate_track_ids_are_ambiguous() {
-    use alhazen_core::demux::Mp4Demuxer;
+    use dawnsight_engine::demux::Mp4Demuxer;
 
     let mut bytes = include_bytes!("fixtures/text_tracks.mp4").to_vec();
     let id = bytes.windows(4).rposition(|s| s == b"tkhd").unwrap() + 16;
@@ -761,7 +761,7 @@ fn mp4_duplicate_track_ids_are_ambiguous() {
 #[cfg(feature = "native")]
 #[test]
 fn mp4_audio_handlers_are_never_advertised_as_subtitles() {
-    use alhazen_core::demux::{Demuxer, Mp4Demuxer, StreamKind};
+    use dawnsight_engine::demux::{Demuxer, Mp4Demuxer, StreamKind};
 
     // A conflicting tx3g entry must not put the same track in both lists.
     let mut bytes = include_bytes!("fixtures/text_tracks.mp4").to_vec();
@@ -776,7 +776,7 @@ fn mp4_audio_handlers_are_never_advertised_as_subtitles() {
 #[cfg(feature = "native")]
 #[test]
 fn mp4_default_streams_keep_their_pre_subtitle_order() {
-    use alhazen_core::demux::{Demuxer, Mp4Demuxer, StreamKind};
+    use dawnsight_engine::demux::{Demuxer, Mp4Demuxer, StreamKind};
 
     // Only inspect metadata. Keep the two track IDs in descending file order.
     for (handler, kind) in [(b"soun", StreamKind::Audio), (b"vide", StreamKind::Video)] {
@@ -794,7 +794,7 @@ fn mp4_default_streams_keep_their_pre_subtitle_order() {
 
 mod indexed_preview {
     use super::{ebml_elem as el, ebml_uint as uint, mkv_block};
-    use alhazen_core::{
+    use dawnsight_engine::{
         demux::{Demuxer, MatroskaDemuxer},
         source::{MediaSource, MemorySource},
         subtitle::{ScanProgress, SubtitleScan, extract_track},

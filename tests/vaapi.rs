@@ -3,12 +3,12 @@
 //! VA-API GPU; `ALHAZEN_VAAPI_ANY_DRIVER=1` runs it on NVIDIA's VA-API driver too.
 #![cfg(all(target_os = "linux", feature = "vaapi", feature = "native"))]
 
-use alhazen_core::backend::Registry;
-use alhazen_core::decode::{DecodedFrame, VideoDecoder, YuvPlanes};
-use alhazen_core::demux::StreamKind;
-use alhazen_core::output::OutputPrefs;
-use alhazen_core::vaapi::VaapiVideoDecoder;
-use alhazen_core::Source;
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::decode::{DecodedFrame, VideoDecoder, YuvPlanes};
+use dawnsight_engine::demux::StreamKind;
+use dawnsight_engine::output::OutputPrefs;
+use dawnsight_engine::vaapi::VaapiVideoDecoder;
+use dawnsight_engine::Source;
 use md5::{Digest, Md5};
 
 fn fixture(name: &str) -> String {
@@ -19,7 +19,7 @@ fn fixture(name: &str) -> String {
 fn md5s(name: &str, ten_bit: bool) -> Vec<String> {
     let source = Source::parse(&fixture(name)).unwrap();
     let mut src = source.open().unwrap();
-    let format = alhazen_core::demux::probe(src.as_mut()).unwrap().unwrap();
+    let format = dawnsight_engine::demux::probe(src.as_mut()).unwrap().unwrap();
     let mut d = Registry::empty_with_native().open_demuxer(&source, format, src, None).unwrap();
     let s = d.streams().iter().find(|s| s.kind == StreamKind::Video).unwrap().clone();
     let mut dec = VaapiVideoDecoder::new(&s, OutputPrefs { ten_bit, ..Default::default() }).unwrap();
@@ -54,7 +54,7 @@ fn expected(name: &str) -> Vec<String> {
 
 #[test]
 fn hevc_matches_a_software_decoder_picture_for_picture() {
-    if !alhazen_core::vaapi::available() {
+    if !dawnsight_engine::vaapi::available() {
         eprintln!("skipped: no VA-API GPU");
         return;
     }
@@ -65,7 +65,7 @@ fn hevc_matches_a_software_decoder_picture_for_picture() {
 
 #[test]
 fn av1_matches_a_software_decoder_picture_for_picture() {
-    if !alhazen_core::vaapi::available() {
+    if !dawnsight_engine::vaapi::available() {
         eprintln!("skipped: no VA-API GPU");
         return;
     }

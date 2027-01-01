@@ -2,10 +2,10 @@
 
 use std::time::Duration;
 
-use alhazen_core::backend::Registry;
-use alhazen_core::decode::{AlacAudioDecoder, AudioDecoder};
-use alhazen_core::demux::{Codec, Demuxer, Mp4Demuxer, Packet, StreamInfo, StreamKind};
-use alhazen_core::source::FileSource;
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::decode::{AlacAudioDecoder, AudioDecoder};
+use dawnsight_engine::demux::{Codec, Demuxer, Mp4Demuxer, Packet, StreamInfo, StreamKind};
+use dawnsight_engine::source::FileSource;
 
 fn fixture() -> Mp4Demuxer {
     Mp4Demuxer::open(Box::new(

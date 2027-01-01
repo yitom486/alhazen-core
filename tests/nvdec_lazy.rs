@@ -2,8 +2,8 @@
 //! created only once a video stream needs it. Its own test binary: a fresh process.
 #![cfg(all(target_os = "linux", feature = "nvdec", feature = "native"))]
 
-use alhazen_core::audio::{AudioOutputConfig, NullOutput};
-use alhazen_core::{Player, PlayerConfig, Source};
+use dawnsight_engine::audio::{AudioOutputConfig, NullOutput};
+use dawnsight_engine::{Player, PlayerConfig, Source};
 
 fn open(name: &str) -> Player {
     let path = format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"));
@@ -13,14 +13,14 @@ fn open(name: &str) -> Player {
 
 #[test]
 fn the_cuda_context_waits_for_a_video() {
-    if !alhazen_core::nvdec::available() {
+    if !dawnsight_engine::nvdec::available() {
         eprintln!("skipped: no NVDEC");
         return;
     }
-    let _registry = alhazen_core::backend::Registry::with_defaults();
+    let _registry = dawnsight_engine::backend::Registry::with_defaults();
     let _audio = open("opus_only.webm");
-    assert!(!alhazen_core::nvdec::context_created(), "no video yet: the GPU stays idle");
+    assert!(!dawnsight_engine::nvdec::context_created(), "no video yet: the GPU stays idle");
     let video = open("h264_aac.mp4");
     assert_eq!(video.stats().video_backend, Some("nvdec"));
-    assert!(alhazen_core::nvdec::context_created());
+    assert!(dawnsight_engine::nvdec::context_created());
 }

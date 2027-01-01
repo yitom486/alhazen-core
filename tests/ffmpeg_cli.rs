@@ -5,13 +5,13 @@
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use alhazen_core::audio::{AudioOutputConfig, NullOutput};
-use alhazen_core::backend::Backend;
-use alhazen_core::decode::{DecodedFrame, PixelLayout};
-use alhazen_core::demux::{Demuxer, MatroskaDemuxer, Mp4Demuxer, StreamKind};
-use alhazen_core::ffmpeg::FfmpegCliBackend;
-use alhazen_core::source::FileSource;
-use alhazen_core::{Error, FfmpegConfig, Player, PlayerConfig, PlayerState, Source};
+use dawnsight_engine::audio::{AudioOutputConfig, NullOutput};
+use dawnsight_engine::backend::Backend;
+use dawnsight_engine::decode::{DecodedFrame, PixelLayout};
+use dawnsight_engine::demux::{Demuxer, MatroskaDemuxer, Mp4Demuxer, StreamKind};
+use dawnsight_engine::ffmpeg::FfmpegCliBackend;
+use dawnsight_engine::source::FileSource;
+use dawnsight_engine::{Error, FfmpegConfig, Player, PlayerConfig, PlayerState, Source};
 
 const RATE: u32 = 48_000;
 
@@ -111,11 +111,11 @@ fn frames_keep_their_timestamps_when_ffmpeg_skips_some() {
 }
 
 /// The first frame ffmpeg decodes from `name`'s video track.
-fn ffmpeg_first_frame(b: &FfmpegCliBackend, name: &str) -> Option<alhazen_core::decode::YuvFrame> {
+fn ffmpeg_first_frame(b: &FfmpegCliBackend, name: &str) -> Option<dawnsight_engine::decode::YuvFrame> {
     let source = Source::parse(&fixture_path(name)).unwrap();
     let mut src = source.open().unwrap();
-    let format = alhazen_core::demux::probe(src.as_mut()).unwrap().unwrap();
-    let mut d = alhazen_core::backend::Registry::with_defaults().open_demuxer(&source, format, src, None).unwrap();
+    let format = dawnsight_engine::demux::probe(src.as_mut()).unwrap().unwrap();
+    let mut d = dawnsight_engine::backend::Registry::with_defaults().open_demuxer(&source, format, src, None).unwrap();
     let stream = d.streams().iter().find(|s| s.kind == StreamKind::Video).unwrap().clone();
     if !b.supports_video(&stream) {
         return None;
@@ -139,7 +139,7 @@ fn ffmpeg_frames_carry_the_streams_colour_matrix_and_range() {
     let Some(b) = backend() else { return };
     let f = ffmpeg_first_frame(&b, "h264_bt709.mp4").unwrap();
     // 320x240 would be guessed BT.601; the stream says BT.709.
-    assert_eq!((f.color.matrix, f.color.full_range), (alhazen_core::decode::ColorMatrix::Bt709, false));
+    assert_eq!((f.color.matrix, f.color.full_range), (dawnsight_engine::decode::ColorMatrix::Bt709, false));
     let Some(f) = ffmpeg_first_frame(&b, "mjpeg_full_range.mkv") else {
         eprintln!("skipped MJPEG: no mjpeg decoder");
         return;
@@ -220,7 +220,7 @@ fn opus_padding_is_trimmed_once() {
     assert!(!stream.codec_delay.is_zero(), "the fixture has a CodecDelay");
     let mut dec = b.open_audio_decoder(&stream).unwrap();
     let (mut first, mut ours) = (None, Vec::new());
-    let mut take = |buf: alhazen_core::decode::AudioBuffer| {
+    let mut take = |buf: dawnsight_engine::decode::AudioBuffer| {
         first.get_or_insert(buf.pts);
         ours.extend(buf.samples);
     };
@@ -361,7 +361,7 @@ fn ffmpeg_installed_later_is_found() {
     std::fs::create_dir_all(&dir).unwrap();
     let script = dir.join("ffmpeg");
     let b = FfmpegCliBackend::new(FfmpegConfig { path: Some(script.clone()), hwaccel: false, ..Default::default() });
-    let h264 = alhazen_core::demux::StreamInfo::new(1, StreamKind::Video, alhazen_core::demux::Codec::H264);
+    let h264 = dawnsight_engine::demux::StreamInfo::new(1, StreamKind::Video, dawnsight_engine::demux::Codec::H264);
     assert!(!b.supports_video(&h264), "not installed yet");
     std::fs::write(&script, "#!/bin/sh\nexec ffmpeg \"$@\"\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
@@ -374,7 +374,7 @@ fn ffmpeg_installed_later_is_found() {
 fn missing_ffmpeg_means_unsupported_codec_not_a_hang() {
     // Pick a codec this build cannot decode natively and exclude platform decoders.
     let fixture = if cfg!(feature = "native-h26x") { "mjpeg_full_range.mkv" } else { "hevc.mkv" };
-    let mut registry = alhazen_core::backend::Registry::empty_with_native();
+    let mut registry = dawnsight_engine::backend::Registry::empty_with_native();
     let missing = FfmpegConfig { path: Some(PathBuf::from("/nonexistent/ffmpeg-for-alhazen-core-tests")), ..Default::default() };
     registry.register(std::sync::Arc::new(FfmpegCliBackend::new(missing.clone())));
     let config = PlayerConfig {
@@ -442,7 +442,7 @@ fn ffmpeg_killed_mid_stream_is_an_error_not_a_hang() {
 #[test]
 fn ffmpeg_that_stops_reading_is_an_error_not_a_hang() {
     use std::os::unix::fs::PermissionsExt;
-    use alhazen_core::demux::Packet;
+    use dawnsight_engine::demux::Packet;
     if backend().is_none() {
         return;
     }
@@ -452,7 +452,7 @@ fn ffmpeg_that_stops_reading_is_an_error_not_a_hang() {
     std::fs::write(&script, "#!/bin/sh\ncase \"$2\" in -version|-decoders) exec ffmpeg \"$@\";; esac\nexec sleep 60\n").unwrap();
     std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755)).unwrap();
     let b = FfmpegCliBackend::new(FfmpegConfig { path: Some(script), hwaccel: false, ..Default::default() });
-    let mut stream = alhazen_core::demux::StreamInfo::new(1, StreamKind::Video, alhazen_core::demux::Codec::H264);
+    let mut stream = dawnsight_engine::demux::StreamInfo::new(1, StreamKind::Video, dawnsight_engine::demux::Codec::H264);
     (stream.width, stream.height) = (320, 240);
     let mut dec = b.open_video_decoder(&stream, 1, Default::default()).unwrap();
     let start = Instant::now();
@@ -499,7 +499,7 @@ fn native_media_never_runs_ffmpeg() {
 }
 
 /// The first frame of `name` through ffmpeg-cli with `prefs`.
-fn ffmpeg_cli_first_frame(name: &str, prefs: alhazen_core::OutputPrefs) -> Option<alhazen_core::decode::YuvFrame> {
+fn ffmpeg_cli_first_frame(name: &str, prefs: dawnsight_engine::OutputPrefs) -> Option<dawnsight_engine::decode::YuvFrame> {
     let b = backend()?;
     let mut d = MatroskaDemuxer::open(Box::new(FileSource::open(fixture_path(name)).unwrap())).unwrap();
     let stream = d.streams().iter().find(|s| s.kind == StreamKind::Video).unwrap().clone();
@@ -522,10 +522,10 @@ fn ffmpeg_cli_first_frame(name: &str, prefs: alhazen_core::OutputPrefs) -> Optio
 
 #[test]
 fn ten_bit_hevc_keeps_its_samples() {
-    let ten_bit = alhazen_core::OutputPrefs { ten_bit: true, ..Default::default() };
+    let ten_bit = dawnsight_engine::OutputPrefs { ten_bit: true, ..Default::default() };
     let Some(f) = ffmpeg_cli_first_frame("hdr_pq.mkv", ten_bit) else { return };
     assert_eq!(f.bit_depth, 10);
-    let alhazen_core::decode::YuvPlanes::U16(p) = &f.planes else { panic!("expected 16-bit planes") };
+    let dawnsight_engine::decode::YuvPlanes::U16(p) = &f.planes else { panic!("expected 16-bit planes") };
     let out = std::process::Command::new("ffmpeg")
         .args(["-v", "error", "-i", &fixture_path("hdr_pq.mkv"), "-frames:v", "1", "-pix_fmt", "yuv420p10le", "-f", "rawvideo", "-"])
         .output()
@@ -536,7 +536,7 @@ fn ten_bit_hevc_keeps_its_samples() {
 
 #[test]
 fn ten_bit_request_on_8bit_hevc_stays_8bit() {
-    let ten_bit = alhazen_core::OutputPrefs { ten_bit: true, ..Default::default() };
+    let ten_bit = dawnsight_engine::OutputPrefs { ten_bit: true, ..Default::default() };
     let Some(f) = ffmpeg_cli_first_frame("hevc.mkv", ten_bit) else { return };
     assert_eq!(f.bit_depth, 8);
 }

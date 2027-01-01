@@ -4,9 +4,9 @@
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
-use alhazen_core::audio::AudioOutputConfig;
-use alhazen_core::clock::{Clock, MockClock};
-use alhazen_core::{Error, Player, PlayerConfig, PlayerEvent, PlayerState, Source};
+use dawnsight_engine::audio::AudioOutputConfig;
+use dawnsight_engine::clock::{Clock, MockClock};
+use dawnsight_engine::{Error, Player, PlayerConfig, PlayerEvent, PlayerState, Source};
 
 fn fixture(name: &str) -> Source {
     Source::parse(&format!("{}/tests/fixtures/{name}", env!("CARGO_MANIFEST_DIR"))).unwrap()
@@ -90,7 +90,7 @@ fn seek_shows_frame_at_target_without_stale_frames() {
 
 #[test]
 fn sidecar_subtitles_follow_the_player_position() {
-    use alhazen_core::subtitle::{SubtitleFormat, SubtitleTrack};
+    use dawnsight_engine::subtitle::{SubtitleFormat, SubtitleTrack};
 
     let srt = SubtitleTrack::parse(
         "00:00:00,000 --> 00:00:00,500\nfirst\n\n00:00:01,000 --> 00:00:02,000\nsecond",
@@ -224,10 +224,10 @@ fn frames_are_scaled_to_the_output_size() {
 #[cfg(all(target_os = "linux", feature = "vaapi"))]
 #[test]
 fn vaapi_frames_arrive_as_dmabuf_when_asked() {
-    use alhazen_core::{FrameFormat, VideoFrame};
+    use dawnsight_engine::{FrameFormat, VideoFrame};
     // The process-wide cached probe: opening a second VA-API display here, while other tests
     // start NVDEC, can deadlock NVIDIA's VA-API driver against CUDA.
-    if !alhazen_core::vaapi::available() {
+    if !dawnsight_engine::vaapi::available() {
         eprintln!("no VA-API GPU: skipped");
         return;
     }
@@ -243,7 +243,7 @@ fn vaapi_frames_arrive_as_dmabuf_when_asked() {
     let player = Player::open(fixture("h264_bt709.mp4"), config).unwrap();
     let first = wait_for("first frame", || player.current_frame());
     let VideoFrame::DmaBuf(d) = &first else { panic!("expected a DMA-BUF frame, got {first:?}") };
-    assert_eq!(d.drm_format(), alhazen_core::dmabuf::fourcc::NV12);
+    assert_eq!(d.drm_format(), dawnsight_engine::dmabuf::fourcc::NV12);
     assert_eq!(d.planes().len(), 2);
     assert_eq!(player.stats().conversion, "zero-copy");
     // Hold frames as a renderer would while playing through and seeking back.

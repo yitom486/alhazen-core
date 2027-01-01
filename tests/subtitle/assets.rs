@@ -1,9 +1,9 @@
 //! In-memory Matroska regression cases. No installed fonts or renderer needed.
 use super::{ebml_elem as e, ebml_uint as u, mkv_block};
-use alhazen_core::Error;
-use alhazen_core::demux::{Demuxer, MatroskaDemuxer};
-use alhazen_core::source::{MediaSource, MemorySource};
-use alhazen_core::subtitle::ass::{RawLimits, Track};
+use dawnsight_engine::Error;
+use dawnsight_engine::demux::{Demuxer, MatroskaDemuxer};
+use dawnsight_engine::source::{MediaSource, MemorySource};
+use dawnsight_engine::subtitle::ass::{RawLimits, Track};
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::{
     Arc,
@@ -459,7 +459,7 @@ fn restoration_failure_is_reported_even_on_cancellation() {
 #[test]
 #[ignore = "run scripts/test-subtitle-assets.sh with a TTF and a TTC"]
 fn ffmpeg_round_trip() {
-    use alhazen_core::source::FileSource;
+    use dawnsight_engine::source::FileSource;
     let src = FileSource::open(std::env::var_os("ALHAZEN_MKV").unwrap()).unwrap();
     let mut r = MatroskaDemuxer::open_for_subtitles(Box::new(src)).unwrap();
     let id = r

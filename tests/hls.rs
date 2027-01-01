@@ -8,11 +8,11 @@ mod server;
 use std::collections::BTreeSet;
 use std::time::{Duration, Instant};
 
-use alhazen_core::audio::{AudioOutputConfig, NullOutput};
-use alhazen_core::backend::Registry;
-use alhazen_core::demux::{Demuxer, Packet, StreamInfo, StreamKind};
-use alhazen_core::hls::HlsDemuxer;
-use alhazen_core::{Error, Player, PlayerConfig, PlayerState, Source};
+use dawnsight_engine::audio::{AudioOutputConfig, NullOutput};
+use dawnsight_engine::backend::Registry;
+use dawnsight_engine::demux::{Demuxer, Packet, StreamInfo, StreamKind};
+use dawnsight_engine::hls::HlsDemuxer;
+use dawnsight_engine::{Error, Player, PlayerConfig, PlayerState, Source};
 use server::Server;
 use url::Url;
 
@@ -103,7 +103,7 @@ fn fmp4_vod_plays_to_the_end() {
     let server = Server::dir(root());
     let mut d = demux(&server.url("fmp4/index.m3u8"));
     let streams = d.streams().to_vec();
-    assert_eq!(streams[0].codec, alhazen_core::demux::Codec::Hevc);
+    assert_eq!(streams[0].codec, dawnsight_engine::demux::Codec::Hevc);
     let packets = all(&mut d);
     let (v0, _, vn) = span(&streams, &packets, StreamKind::Video);
     let (a0, _, _) = span(&streams, &packets, StreamKind::Audio);
@@ -273,7 +273,7 @@ fn throttling_switches_down_through_a_resolution_change() {
     assert_eq!(player.state(), PlayerState::Ended, "{:?}", player.state());
     assert_eq!(sizes.first(), Some(&(640, 360)));
     assert_eq!(sizes.last(), Some(&(320, 180)), "switched down: {sizes:?}");
-    assert!(events.try_iter().any(|e| matches!(e, alhazen_core::PlayerEvent::VariantChanged(1))));
+    assert!(events.try_iter().any(|e| matches!(e, dawnsight_engine::PlayerEvent::VariantChanged(1))));
     assert_eq!(player.current_variant(), Some(1));
 }
 
@@ -289,7 +289,7 @@ fn manual_variant_then_auto() {
     }
     let config = PlayerConfig { audio_output: AudioOutputConfig::Disabled, decoder_threads: 2, ..Default::default() };
     let player = Player::open(Source::parse(&video.url("multi/master.m3u8")).unwrap(), config).unwrap();
-    player.set_variant(alhazen_core::hls::Variant::Index(1));
+    player.set_variant(dawnsight_engine::hls::Variant::Index(1));
     player.play();
     let start = Instant::now();
     let mut sizes = BTreeSet::new();
@@ -297,7 +297,7 @@ fn manual_variant_then_auto() {
         if let Some(f) = player.current_frame() {
             sizes.insert(f.size());
             if f.size() == (320, 180) {
-                player.set_variant(alhazen_core::hls::Variant::Auto);
+                player.set_variant(dawnsight_engine::hls::Variant::Auto);
             }
         }
         std::thread::sleep(Duration::from_millis(5));
@@ -312,7 +312,7 @@ fn non_hls_media_has_no_variants() {
     let player = Player::open(Source::parse(&format!("{}/tests/fixtures/av1.webm", env!("CARGO_MANIFEST_DIR"))).unwrap(), config).unwrap();
     assert!(player.variants().is_empty());
     assert_eq!(player.current_variant(), None);
-    player.set_variant(alhazen_core::hls::Variant::Index(3)); // ignored
+    player.set_variant(dawnsight_engine::hls::Variant::Index(3)); // ignored
 }
 
 #[test]
@@ -513,7 +513,7 @@ fn subtitle_renditions_are_listed_and_fetched_on_demand() {
     assert_eq!((subs[1].name.as_str(), subs[1].language.as_deref(), subs[1].default, subs[1].forced), ("Chinese", Some("zh"), false, true));
     assert_eq!(server.hits("subs/en.m3u8"), 0, "subtitles are not downloaded until requested");
 
-    let track = alhazen_core::hls::fetch_subtitle_track(&subs[0].uri).unwrap();
+    let track = dawnsight_engine::hls::fetch_subtitle_track(&subs[0].uri).unwrap();
     assert_eq!(track.cues().len(), 3);
     assert_eq!(track.active_at(Duration::from_secs(2)).next().unwrap().text, "Hello HLS");
     assert_eq!(track.active_at(Duration::from_secs(6)).next().unwrap().text, "Spanning");
@@ -533,7 +533,7 @@ fn subtitle_map_supplies_a_shared_webvtt_header() {
     server.set_body("0.vtt", "00:01.000 --> 00:02.000\nOne\n");
     server.set_body("1.vtt", "00:07.000 --> 00:08.000\nTwo\n");
     let url = Url::parse(&server.url("captions.m3u8")).unwrap();
-    let track = alhazen_core::hls::fetch_subtitle_track(&url).unwrap();
+    let track = dawnsight_engine::hls::fetch_subtitle_track(&url).unwrap();
     assert_eq!(server.hits("init.vtt"), 1);
     assert!(track.skipped().is_empty());
     assert_eq!(track.cues().iter().map(|c| c.text.as_str()).collect::<Vec<_>>(), ["One", "Two"]);
@@ -584,7 +584,7 @@ fn subtitle_live_window_reuses_segments_and_keeps_the_clock_when_it_slides() {
     server.set_body("live/a.vtt", "00:01.000 --> 00:02.000\nOld\n\n00:03.000 --> 00:05.000\nAcross\n");
     server.set_body("live/b.vtt", "00:03.000 --> 00:05.000\nAcross\n\n00:07.000 --> 00:09.000\nBridge\n");
     server.set_body("live/c.vtt", "00:07.000 --> 00:09.000\nBridge\n\n00:10.000 --> 00:11.000\nNew\n");
-    let mut live = alhazen_core::hls::SubtitlePlaylist::new(Url::parse(&server.url("stable.m3u8")).unwrap());
+    let mut live = dawnsight_engine::hls::SubtitlePlaylist::new(Url::parse(&server.url("stable.m3u8")).unwrap());
     assert_eq!(server.hits("stable.m3u8"), 0);
     assert_eq!(live.refresh().unwrap(), Some(Duration::from_secs(4)));
     assert_eq!(live.track().cues().len(), 3);
@@ -619,7 +619,7 @@ fn subtitle_event_append_and_byte_range_replacement() {
     let first = range(one.len(), 0);
     let second = range(two.len(), one.len());
     let replacement = range(three.len(), one.len() + two.len());
-    let mut live = alhazen_core::hls::SubtitlePlaylist::new(Url::parse(&server.url("event.m3u8")).unwrap());
+    let mut live = dawnsight_engine::hls::SubtitlePlaylist::new(Url::parse(&server.url("event.m3u8")).unwrap());
     server.set_body("event.m3u8", format!("{header}{first}"));
     assert!(live.refresh().unwrap().is_some());
     server.set_body("event.m3u8", header);
@@ -646,7 +646,7 @@ fn subtitle_live_restart_and_discontinuity_reanchor_new_segments() {
             "WEBVTT\nX-TIMESTAMP-MAP=LOCAL:00:00.000,MPEGTS:{ticks}\n\n00:01.000 --> 00:02.000\n{text}\n"
         ));
     };
-    let mut live = alhazen_core::hls::SubtitlePlaylist::new(Url::parse(&server.url("live.m3u8")).unwrap());
+    let mut live = dawnsight_engine::hls::SubtitlePlaylist::new(Url::parse(&server.url("live.m3u8")).unwrap());
     for (seq, disc, file, ticks, text, at) in [
         (99, 3, "a.vtt", 900000, "First", 1),
         (100, 4, "b.vtt", 90000, "Break", 6),

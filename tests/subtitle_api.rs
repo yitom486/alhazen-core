@@ -1,8 +1,8 @@
 //! Keep 0.9.2 demuxer clients source-compatible when adding subtitle support.
 
 use std::time::Duration;
-use alhazen_core::Result;
-use alhazen_core::demux::{Codec, Demuxer, Packet, StreamInfo, StreamKind};
+use dawnsight_engine::Result;
+use dawnsight_engine::demux::{Codec, Demuxer, Packet, StreamInfo, StreamKind};
 
 struct Reader(StreamInfo);
 
@@ -50,7 +50,7 @@ fn existing_demuxers_keep_their_struct_literals_and_exhaustive_matches() {
 #[cfg(feature = "hls")]
 #[test]
 fn existing_hls_master_literals_still_compile() {
-    use alhazen_core::hls::playlist::{MasterPlaylist, Rendition, VariantStream};
+    use dawnsight_engine::hls::playlist::{MasterPlaylist, Rendition, VariantStream};
 
     let audio = Rendition {
         group: "main".into(), name: "mono".into(), language: None, uri: None,
@@ -67,7 +67,7 @@ fn existing_hls_master_literals_still_compile() {
 
 struct Captions {
     stream: StreamInfo,
-    tracks: Vec<alhazen_core::subtitle::SubtitleTrackInfo>,
+    tracks: Vec<dawnsight_engine::subtitle::SubtitleTrackInfo>,
     cursor: u64,
 }
 
@@ -76,7 +76,7 @@ impl Demuxer for Captions {
         std::slice::from_ref(&self.stream)
     }
 
-    fn subtitle_tracks(&self) -> &[alhazen_core::subtitle::SubtitleTrackInfo] {
+    fn subtitle_tracks(&self) -> &[dawnsight_engine::subtitle::SubtitleTrackInfo] {
         &self.tracks
     }
 
@@ -93,13 +93,13 @@ impl Demuxer for Captions {
     }
 
     fn seek(&mut self, _: Duration) -> Result<Duration> {
-        Err(alhazen_core::Error::Unsupported("read-only fixture"))
+        Err(dawnsight_engine::Error::Unsupported("read-only fixture"))
     }
 }
 
 #[test]
 fn a_custom_demuxer_can_opt_in_without_implementing_filtered_reads() {
-    use alhazen_core::subtitle::{SubtitleCodec, SubtitleTrackInfo, extract_track};
+    use dawnsight_engine::subtitle::{SubtitleCodec, SubtitleTrackInfo, extract_track};
 
     let mut reader = Captions {
         stream: StreamInfo::new(7, StreamKind::Other, Codec::Other("S_TEXT/UTF8".into())),
@@ -123,7 +123,7 @@ fn a_custom_demuxer_can_opt_in_without_implementing_filtered_reads() {
 
 #[test]
 fn inconsistent_subtitle_metadata_fails_before_the_first_read() {
-    use alhazen_core::subtitle::{SubtitleCodec, SubtitleTrackInfo, extract_track, extract_tracks};
+    use dawnsight_engine::subtitle::{SubtitleCodec, SubtitleTrackInfo, extract_track, extract_tracks};
 
     let mut reader = Captions {
         stream: StreamInfo::new(7, StreamKind::Other, Codec::Other("S_TEXT/UTF8".into())),
@@ -133,10 +133,10 @@ fn inconsistent_subtitle_metadata_fails_before_the_first_read() {
     assert!(extract_tracks(&mut reader).is_err());
     assert!(extract_track(&mut reader, 9).is_err());
     reader.tracks[0].codec = SubtitleCodec::Ass;
-    assert!(alhazen_core::subtitle::ass::Track::extract(&mut reader, 9).is_err());
-    assert!(alhazen_core::subtitle::ass::Track::extract_with_raw(&mut reader, 9, Default::default(), || false).is_err());
+    assert!(dawnsight_engine::subtitle::ass::Track::extract(&mut reader, 9).is_err());
+    assert!(dawnsight_engine::subtitle::ass::Track::extract_with_raw(&mut reader, 9, Default::default(), || false).is_err());
     reader.tracks[0].codec = SubtitleCodec::Pgs;
-    assert!(alhazen_core::subtitle::pgs::Track::extract(&mut reader, 9).is_err());
+    assert!(dawnsight_engine::subtitle::pgs::Track::extract(&mut reader, 9).is_err());
     reader.tracks[0].codec = SubtitleCodec::SubRip;
     reader.tracks[0].id = 7;
     reader.stream.kind = StreamKind::Audio;

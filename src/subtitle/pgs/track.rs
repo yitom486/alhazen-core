@@ -14,8 +14,8 @@ use crate::Result;
 /// with bounded memory, use [`super::SupReader`] or [`Decoder`].
 ///
 /// ```
-/// use alhazen_core::subtitle::pgs::Track;
-/// # fn read(bytes: &[u8], position: std::time::Duration) -> alhazen_core::Result<()> {
+/// use dawnsight_engine::subtitle::pgs::Track;
+/// # fn read(bytes: &[u8], position: std::time::Duration) -> dawnsight_engine::Result<()> {
 /// let mut track = Track::from_sup(bytes)?;
 /// if let Some(display) = track.active_at(position)? {
 ///     // Draw display.regions in order.

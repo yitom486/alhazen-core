@@ -5,13 +5,13 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
-use alhazen_core::audio::{AudioOutputConfig, NullOutput};
-use alhazen_core::backend::{Backend, NativeBackend, Registry};
-use alhazen_core::clock::MockClock;
-use alhazen_core::decode::{Av1Decoder, DecodedFrame, VideoDecoder};
-use alhazen_core::demux::{Codec, ContainerFormat, Demuxer, Packet, StreamInfo};
-use alhazen_core::source::MediaSource;
-use alhazen_core::{Player, PlayerConfig, PlayerEvent, PlayerState, Result, Source};
+use dawnsight_engine::audio::{AudioOutputConfig, NullOutput};
+use dawnsight_engine::backend::{Backend, NativeBackend, Registry};
+use dawnsight_engine::clock::MockClock;
+use dawnsight_engine::decode::{Av1Decoder, DecodedFrame, VideoDecoder};
+use dawnsight_engine::demux::{Codec, ContainerFormat, Demuxer, Packet, StreamInfo};
+use dawnsight_engine::source::MediaSource;
+use dawnsight_engine::{Player, PlayerConfig, PlayerEvent, PlayerState, Result, Source};
 
 /// AV1 through rav1d, made `delay` slower per frame, plus a one-off `stall` at frame
 /// `STALL_FRAME`, 1.5 s in: well into playback, past anything decoded ahead before it starts.
@@ -68,7 +68,7 @@ impl Backend for Av1Backend {
     fn supports_video(&self, s: &StreamInfo) -> bool {
         s.codec == Codec::Av1
     }
-    fn open_video_decoder(&self, _: &StreamInfo, threads: usize, _prefs: alhazen_core::OutputPrefs) -> Result<Box<dyn VideoDecoder>> {
+    fn open_video_decoder(&self, _: &StreamInfo, threads: usize, _prefs: dawnsight_engine::OutputPrefs) -> Result<Box<dyn VideoDecoder>> {
         self.opened.fetch_add(1, Ordering::SeqCst);
         Ok(Box::new(Slowed { inner: Av1Decoder::new(threads, false)?, delay: self.delay, stall: self.lag, frames: 0 }))
     }
@@ -195,9 +195,9 @@ fn decoder_that_fell_behind_the_sound_is_replaced() {
 }
 
 /// Claims AV1 and can't decode it: `error` for every packet.
-struct Broken(fn() -> alhazen_core::Error);
+struct Broken(fn() -> dawnsight_engine::Error);
 
-struct BrokenDecoder(fn() -> alhazen_core::Error);
+struct BrokenDecoder(fn() -> dawnsight_engine::Error);
 
 impl VideoDecoder for BrokenDecoder {
     fn send_packet(&mut self, _: &Packet) -> Result<()> {
@@ -225,7 +225,7 @@ impl Backend for Broken {
     fn supports_video(&self, s: &StreamInfo) -> bool {
         s.codec == Codec::Av1
     }
-    fn open_video_decoder(&self, _: &StreamInfo, _: usize, _: alhazen_core::OutputPrefs) -> Result<Box<dyn VideoDecoder>> {
+    fn open_video_decoder(&self, _: &StreamInfo, _: usize, _: dawnsight_engine::OutputPrefs) -> Result<Box<dyn VideoDecoder>> {
         Ok(Box::new(BrokenDecoder(self.0)))
     }
 }
@@ -234,8 +234,8 @@ impl Backend for Broken {
 /// two keyframes: fewer than the errors a damaged stream is allowed.
 #[test]
 fn a_video_nothing_can_decode_is_an_error() {
-    let errors: [fn() -> alhazen_core::Error; 2] =
-        [|| alhazen_core::Error::Unsupported("this video"), || alhazen_core::Error::Decode("no reason given".into())];
+    let errors: [fn() -> dawnsight_engine::Error; 2] =
+        [|| dawnsight_engine::Error::Unsupported("this video"), || dawnsight_engine::Error::Decode("no reason given".into())];
     for error in errors {
         let mut registry = Registry::empty();
         registry.register(Arc::new(Broken(error)));
