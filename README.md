@@ -31,7 +31,7 @@ if let Some(frame) = player.current_frame() { /* draw it */ }
 - **Music files too:** `.mp3`, `.aac`, `.flac`, `.wav`, `.ogg` and `.opus` play natively, with
   their tags and cover art (`Player::metadata()`).
 - **The OS's own decoders on Windows:** H.264, HEVC, VP9 and AV1 on the GPU, plus AAC, MP3,
-  AC-3, E-AC-3 and ALAC through Media Foundation when installed. Enable `native-ac3` to
+  AC-3, E-AC-3 and ALAC through Media Foundation when installed. The default `native-ac3` feature can
   play Dolby Digital and Dolby Digital Plus on machines without those system decoders.
 - **Apple's decoders on macOS:** H.264 and HEVC (8- and 10-bit) on the GPU through
   VideoToolbox, plus AV1, VP9 and ProRes on Macs with hardware for them; ALAC, AC-3, E-AC-3 and
@@ -437,7 +437,8 @@ if let Some(m) = player.metadata() {
 
 ### Video
 
-This fork adds the opt-in `native-h26x` feature. It keeps the platform decoders
+This fork enables `native-h26x` by default for AVC and HEVC playback on hosts without
+a compatible device decoder, including HLS streams. It keeps the platform decoders
 first with the default hardware preference. For CPU-only playback or extraction,
 use `Registry::empty_with_native()` or build with
 `--no-default-features --features native-h26x`. Run the checked-in sample tests
@@ -480,7 +481,7 @@ stream's BT.601/BT.709 matrix and range.
 | AAC (LC, HE-AAC v1/v2) | ✅ rusty_aac | ✅ | | ✅ |
 | xHE-AAC (USAC) | | | ✅ | ✅ |
 | MP3 | ✅ rusty_mp3 | ✅ | | ✅ |
-| AC-3, E-AC-3 | Optional `native-ac3` | When installed | ✅ | ✅ |
+| AC-3, E-AC-3 | ✅ `native-ac3` | When installed | ✅ | ✅ |
 | ALAC | | ✅ | ✅ | ✅ |
 
 At open, the player tries default audio tracks first, then the remaining tracks in container
@@ -542,7 +543,7 @@ ffmpeg behind a Chocolatey/Scoop shim.
 | `videotoolbox` | ✅ | Apple's decoders on macOS (VideoToolbox, AudioToolbox). Compiles to nothing on other platforms. |
 | `nvdec` | ✅ | NVIDIA GPU decoding on Linux (NVDEC), loaded from the driver at runtime. Compiles to nothing on other platforms. |
 | `vaapi` | ✅ | AMD and Intel GPU decoding on Linux (VA-API), libva loaded at runtime. Compiles to nothing on other platforms. |
-| `native-h26x` | | AVC and HEVC software decoding (also enables `native`). |
+| `native-h26x` | ✅ | AVC and HEVC software decoding (also enables `native`). |
 | `native-aac` | ✅ | AAC (LC, Main, LTP, HE-AAC v1/v2) through rusty_aac (pure Rust, Apache-2.0). |
 | `native-mp3` | ✅ | MP3 (MPEG-1/2/2.5 Layer III) through rusty_mp3 (pure Rust, Apache-2.0). |
 | `native-ac3` | ✅ | AC-3 and E-AC-3 through oxideav-ac3 (pure Rust, MIT). Enables `native`. |

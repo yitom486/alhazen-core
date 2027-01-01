@@ -15,7 +15,7 @@ categories = ["multimedia::video", "multimedia::audio", "multimedia"]
 include = ["src/**", "examples/**", "LICENSE", "NOTICE", "README.md"]
 
 [features]
-default = ["native", "http", "hls", "audio-output", "media-foundation", "nvdec", "vaapi", "videotoolbox", "mediacodec", "native-aac", "native-mp3", "native-ac3"]
+default = ["native", "http", "hls", "audio-output", "media-foundation", "nvdec", "vaapi", "videotoolbox", "mediacodec", "native-aac", "native-mp3", "native-ac3", "native-h26x"]
 # Pure-Rust, permissively licensed decoders: AV1 (rav1d), VP9 (vp9-mt), VP8 (oximedia-codec),
 # ProRes (oxideav-prores), Opus, Vorbis, FLAC (claxon); MP4/MOV demuxing.
 native = ["dep:rav1d", "dep:vp9-mt", "dep:oximedia-codec", "dep:oxideav-prores", "dep:re_mp4", "dep:opus-pure", "dep:lewton", "dep:claxon"]
