@@ -135,6 +135,10 @@ fn codec_hint(codec: &demux::Codec) -> &'static str {
     match codec {
         demux::Codec::Aac => " (install ffmpeg, or enable alhazen-core's default `native-aac` feature)",
         demux::Codec::Mp3 => " (install ffmpeg, or enable alhazen-core's default `native-mp3` feature)",
+        #[cfg(not(feature = "native-dts"))]
+        demux::Codec::Dts => " (enable alhazen-core's `native-dts` feature)",
+        #[cfg(not(feature = "native-alac"))]
+        demux::Codec::Alac => " (enable alhazen-core's `native-alac` feature)",
         #[cfg(not(feature = "native-ac3"))]
         demux::Codec::Ac3 | demux::Codec::Eac3 => " (enable alhazen-core's `native-ac3` feature)",
         demux::Codec::H264 | demux::Codec::Hevc => " (install ffmpeg)",

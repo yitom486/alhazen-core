@@ -176,6 +176,13 @@ impl Mp4Demuxer {
                 let u16_at = |at: usize| entry.get(at..at + 2).map(|b| u16::from_be_bytes([b[0], b[1]]));
                 info.channels = u16_at(16).unwrap_or(0);
                 info.sample_rate = u16_at(24).unwrap_or(0) as u32;
+                // The old sample entry can only represent rates below 65536 Hz.
+                if info.codec == Codec::Alac
+                    && let Some(cookie) = info.extradata.as_deref().filter(|c| c.len() >= 24)
+                {
+                    info.channels = u16::from(cookie[9]);
+                    info.sample_rate = u32::from_be_bytes([cookie[20], cookie[21], cookie[22], cookie[23]]);
+                }
             }
             if matches!(info.codec, Codec::Other(_))
                 && let Some((fourcc, entry)) = sample_entry(&moov, track.track_id)
@@ -696,7 +703,17 @@ fn compressed_audio_entry(fourcc: &[u8], e: &[u8]) -> Option<(Codec, Option<Vec<
     let kids = e.get(28..).unwrap_or_default();
     match fourcc {
         // `alac` box: version/flags, then the ALACSpecificConfig.
-        b"alac" => Some((Codec::Alac, child(kids, b"alac").and_then(|c| c.get(4..)).map(<[u8]>::to_vec))),
+        b"alac" => {
+            let mut cookie = child(kids, b"alac").and_then(|c| c.get(4..)).map(<[u8]>::to_vec);
+            // Some muxers place the channel layout beside the alac box.
+            if let Some(c) = cookie.as_mut().filter(|c| c.len() == 24)
+                && let Some(layout) = child(kids, b"chan")
+            {
+                c.extend_from_slice(b"\0\0\0\x18chan");
+                c.extend_from_slice(&layout[..layout.len().min(16)]);
+            }
+            Some((Codec::Alac, cookie))
+        }
         b"ac-3" => Some((Codec::Ac3, None)),
         b"ec-3" => Some((Codec::Eac3, None)),
         b"fLaC" => Some((
@@ -1140,6 +1157,17 @@ mod tests {
         let d = Mp4Demuxer::open(Box::new(FileSource::open("tests/fixtures/mp3.mp4").unwrap())).unwrap();
         let s = &d.streams()[0];
         assert_eq!((s.kind, &s.codec, s.sample_rate, s.channels), (StreamKind::Audio, &Codec::Mp3, 48_000, 2));
+    }
+
+    #[test]
+    fn alac_preserves_a_sibling_channel_layout() {
+        let mut entry = vec![0; 28];
+        entry.extend_from_slice(b"\0\0\0\x24alac\0\0\0\0");
+        entry.extend_from_slice(&[0; 24]);
+        let chan = b"\0\0\0\x18chan\0\0\0\0\0\x7c\0\x06\0\0\0\0\0\0\0\0";
+        entry.extend_from_slice(chan);
+        let (_, cookie) = compressed_audio_entry(b"alac", &entry).unwrap();
+        assert_eq!(&cookie.unwrap()[24..], chan);
     }
 
     #[test]

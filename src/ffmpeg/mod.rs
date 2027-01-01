@@ -138,6 +138,7 @@ mod backend {
             Codec::Eac3 => &["eac3"],
             Codec::Flac => &["flac"],
             Codec::Alac => &["alac"],
+            Codec::Dts => &["dca"],
             Codec::Pcm(_) => &[],
             Codec::Other(id) => match id.as_str() {
                 "V_MPEG1" => &["mpeg1video"],
@@ -145,7 +146,6 @@ mod backend {
                 "V_MPEG4/ISO/ASP" | "V_MPEG4/ISO/SP" | "V_MPEG4/ISO/AP" => &["mpeg4"],
                 "V_THEORA" => &["theora"],
                 "V_MJPEG" => &["mjpeg"],
-                "A_DTS" => &["dca"],
                 "A_MPEG/L2" => &["mp2", "mp2float"],
                 "A_TRUEHD" => &["truehd"],
                 _ => &[],

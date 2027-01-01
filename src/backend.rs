@@ -355,6 +355,8 @@ impl Backend for NativeBackend {
         matches!(stream.codec, Codec::Opus | Codec::Vorbis | Codec::Flac | Codec::Pcm(_))
             || (cfg!(feature = "native-aac") && stream.codec == Codec::Aac)
             || (cfg!(feature = "native-mp3") && stream.codec == Codec::Mp3)
+            || (cfg!(feature = "native-dts") && stream.codec == Codec::Dts)
+            || (cfg!(feature = "native-alac") && stream.codec == Codec::Alac)
             || (cfg!(feature = "native-ac3") && matches!(stream.codec, Codec::Ac3 | Codec::Eac3))
     }
     fn open_audio_decoder(&self, stream: &StreamInfo) -> Result<Box<dyn AudioDecoder>> {
@@ -368,6 +370,10 @@ impl Backend for NativeBackend {
             Codec::Aac => Box::new(crate::decode::AacAudioDecoder::new(stream)?),
             #[cfg(feature = "native-mp3")]
             Codec::Mp3 => Box::new(crate::decode::Mp3AudioDecoder::new(stream)?),
+            #[cfg(feature = "native-dts")]
+            Codec::Dts => Box::new(crate::decode::DtsAudioDecoder::new(stream)?),
+            #[cfg(feature = "native-alac")]
+            Codec::Alac => Box::new(crate::decode::AlacAudioDecoder::new(stream)?),
             #[cfg(feature = "native-ac3")]
             Codec::Ac3 | Codec::Eac3 => Box::new(crate::decode::Ac3AudioDecoder::new(stream)?),
             _ => return Err(Error::Unsupported("audio codec")),

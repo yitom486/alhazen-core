@@ -78,6 +78,8 @@ pub enum Codec {
     /// Dolby Digital Plus.
     Eac3,
     Flac,
+    /// DTS Coherent Acoustics.
+    Dts,
     /// Apple Lossless.
     Alac,
     /// Uncompressed PCM audio.
@@ -121,6 +123,7 @@ impl Codec {
             "A_AC3" => Codec::Ac3,
             "A_EAC3" => Codec::Eac3,
             "A_FLAC" => Codec::Flac,
+            "A_DTS" => Codec::Dts,
             "A_ALAC" => Codec::Alac,
             // Bit depth comes from the track's BitDepth element; Matroska 8-bit PCM is unsigned.
             "A_PCM/INT/LIT" => Codec::Pcm(PcmFormat::int(0, false, true)),

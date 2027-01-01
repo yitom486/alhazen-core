@@ -425,6 +425,10 @@ impl MatroskaDemuxer {
                     _ => StreamKind::Other,
                 };
                 info.codec = Codec::from_matroska_id(&codec_id);
+                // Prime DTS synthesis filters after seeks, preserving a longer container request.
+                if info.codec == Codec::Dts {
+                    info.seek_preroll = info.seek_preroll.max(Duration::from_millis(80));
+                }
                 if track_type == TRACK_TYPE_SUBTITLE {
                     let codec = match codec_id.as_str() {
                         "S_TEXT/UTF8" | "S_TEXT/ASCII" => SubtitleCodec::SubRip,

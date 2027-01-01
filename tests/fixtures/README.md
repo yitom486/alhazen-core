@@ -1,5 +1,13 @@
 # Test fixtures
 
+## DTS Core
+
+`dts_core_51.mka` contains 72 frames generated with oxideav-dts 0.0.5 CoreEncoder,
+48 kHz, 768 kbit/s, 512 samples per frame, five primary channels and LFE.
+Each input plane is 0.18 × sin(2π fn / 48000), with frequencies 440, 220, 330,
+550, 660, 60 Hz in DTS transmission order. Each Matroska cluster has 12
+SimpleBlocks with millisecond timestamps rounded from sample offsets.
+
 ## Text-only MP4
 
 `text_tracks.mp4` is a synthetic ISO-BMFF file assembled from boxes without a codec

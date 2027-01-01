@@ -52,7 +52,7 @@ if let Some(frame) = player.current_frame() { /* draw it */ }
 - **NVIDIA GPUs on Linux:** H.264, HEVC, VP8, VP9 and AV1 (8- and 10-bit) decode on the GPU
   through NVDEC, scaled to your display size on the GPU. Loaded from the driver at runtime:
   nothing to install or build.
-- **AC-3 and E-AC-3 in Rust** via oxideav-ac3. The Dawnsight fork leaves the separate
+- **Native audio** includes AC-3, E-AC-3, Apple Lossless and DTS Core. The Dawnsight fork leaves the separate
   `ffmpeg-cli` backend off by default.
 - **Files and the web:** local files, `file://`, and HTTP(S) streaming with `Range` seeking and
   automatic reconnects.
@@ -482,7 +482,8 @@ stream's BT.601/BT.709 matrix and range.
 | xHE-AAC (USAC) | | | ✅ | ✅ |
 | MP3 | ✅ rusty_mp3 | ✅ | | ✅ |
 | AC-3, E-AC-3 | ✅ `native-ac3` | When installed | ✅ | ✅ |
-| ALAC | | ✅ | ✅ | ✅ |
+| ALAC | ✅ `native-alac` | ✅ | ✅ | ✅ |
+| DTS Core (Matroska) | ✅ `native-dts` | | | ✅ |
 
 At open, the player tries default audio tracks first, then the remaining tracks in container
 order. If a decoder fails to open, the player emits a warning and tries the next track.
@@ -546,6 +547,8 @@ ffmpeg behind a Chocolatey/Scoop shim.
 | `native-h26x` | ✅ | AVC and HEVC software decoding (also enables `native`). |
 | `native-aac` | ✅ | AAC (LC, Main, LTP, HE-AAC v1/v2) through rusty_aac (pure Rust, Apache-2.0). |
 | `native-mp3` | ✅ | MP3 (MPEG-1/2/2.5 Layer III) through rusty_mp3 (pure Rust, Apache-2.0). |
+| `native-alac` | ✅ | Apple Lossless via alac (MIT or Apache-2.0), using the existing MP4 and Matroska readers. |
+| `native-dts` | ✅ | Matroska A_DTS via oxideav-dts (MIT). One big-endian Core frame per packet, including 5.1. No DTS-HD extensions. |
 | `native-ac3` | ✅ | AC-3 and E-AC-3 through oxideav-ac3 (pure Rust, MIT). Enables `native`. |
 
 ## Configuration

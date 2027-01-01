@@ -15,7 +15,7 @@ categories = ["multimedia::video", "multimedia::audio", "multimedia"]
 include = ["src/**", "examples/**", "LICENSE", "NOTICE", "README.md"]
 
 [features]
-default = ["native", "http", "hls", "audio-output", "media-foundation", "nvdec", "vaapi", "videotoolbox", "mediacodec", "native-aac", "native-mp3", "native-ac3", "native-h26x"]
+default = ["native", "http", "hls", "audio-output", "media-foundation", "nvdec", "vaapi", "videotoolbox", "mediacodec", "native-aac", "native-mp3", "native-ac3", "native-alac", "native-dts", "native-h26x"]
 # Pure-Rust, permissively licensed decoders: AV1 (rav1d), VP9 (vp9-mt), VP8 (oximedia-codec),
 # ProRes (oxideav-prores), Opus, Vorbis, FLAC (claxon); MP4/MOV demuxing.
 native = ["dep:rav1d", "dep:vp9-mt", "dep:oximedia-codec", "dep:oxideav-prores", "dep:re_mp4", "dep:opus-pure", "dep:lewton", "dep:claxon"]
@@ -27,6 +27,8 @@ native-aac = ["dep:rusty_aac"]
 native-mp3 = ["dep:rusty_mp3"]
 # Optional in-process AC-3 / E-AC-3 decoder (MIT, Rust 1.95+).
 native-ac3 = ["native", "dep:oxideav-ac3", "dep:oxideav-core"]
+native-alac = ["native", "dep:alac"]
+native-dts = ["native", "dep:oxideav-dts"]
 http = ["dep:ureq"]
 # HTTP Live Streaming (`.m3u8`): VOD and live, MPEG-TS / fragmented MP4 / packed audio segments,
 # separate audio renditions, adaptive bitrate, AES-128.
@@ -67,6 +69,8 @@ libc = "0.2"
 vp9-mt = { version = "0.1.1", optional = true }
 oximedia-codec = { version = "0.2.1", default-features = false, features = ["vp8"], optional = true }
 oxideav-prores = { version = "0.1.1", optional = true }
+alac = { version = "=0.5.0", default-features = false, optional = true }
+oxideav-dts = { version = "=0.0.5", default-features = false, optional = true }
 oxideav-ac3 = { version = "=0.0.15", optional = true }
 oxideav-core = { version = "0.3", optional = true }
 re_mp4 = { version = "0.5.1", optional = true }

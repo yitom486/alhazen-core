@@ -37,7 +37,7 @@ fn existing_demuxers_keep_their_struct_literals_and_exhaustive_matches() {
         StreamKind::Video | StreamKind::Other => false,
     };
     let audio_codec = match stream.codec {
-        Codec::Opus | Codec::Aac | Codec::Mp3 | Codec::Flac | Codec::Alac | Codec::Pcm(_)
+        Codec::Opus | Codec::Aac | Codec::Mp3 | Codec::Flac | Codec::Alac | Codec::Dts | Codec::Pcm(_)
         | Codec::Ac3 | Codec::Eac3 | Codec::Vorbis => true,
         Codec::Av1 | Codec::Vp8 | Codec::Vp9 | Codec::H264 | Codec::Hevc | Codec::ProRes | Codec::Other(_) => false,
     };
