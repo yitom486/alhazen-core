@@ -4,12 +4,14 @@ use super::audio::{AudioBuffer, AudioDecoder};
 use super::delay::DelayTrim;
 use crate::demux::{Codec, Packet, StreamInfo};
 use crate::{Error, Result};
-use ::truehd::process::stream::StreamDecoder;
+use ::truehd::process::stream::{StreamDecoder, StreamDecoderConfig};
 use std::collections::VecDeque;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 pub struct TrueHdAudioDecoder {
-    decoder: StreamDecoder,
+    // The decoder is ~90 KiB. Avoid multiple by-value Result and registry
+    // moves on Windows threads with a 1 MiB stack in unoptimized builds.
+    decoder: Box<StreamDecoder>,
     synced: bool,
     skipped: usize,
     trim: DelayTrim,
@@ -21,9 +23,10 @@ impl TrueHdAudioDecoder {
         if stream.codec != Codec::TrueHd {
             return Err(Error::Unsupported("expected TrueHD"));
         }
+        let config = StreamDecoderConfig::for_presentation(0)
+            .map_err(|e| Error::Decode(format!("TrueHD presentation: {e}")))?;
         Ok(Self {
-            decoder: StreamDecoder::for_presentation(0)
-                .map_err(|e| Error::Decode(format!("TrueHD presentation: {e}")))?,
+            decoder: Box::new(StreamDecoder::new(config)),
             synced: false,
             skipped: 0,
             trim: DelayTrim::new(stream.codec_delay).with_end(stream.end_trim),

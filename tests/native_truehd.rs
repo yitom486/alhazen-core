@@ -72,6 +72,16 @@ mod native {
     }
 
     #[test]
+    fn registry_and_seek_fit_a_one_mib_stack() {
+        std::thread::Builder::new()
+            .stack_size(1024 * 1024)
+            .spawn(stereo_pcm_seek_and_delay)
+            .unwrap()
+            .join()
+            .unwrap();
+    }
+
+    #[test]
     fn invalid_units_drop_sync_and_recover() {
         let mut dec = Registry::empty_with_native()
             .open_audio_decoder(&track(), None)
