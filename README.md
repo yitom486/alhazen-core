@@ -31,8 +31,8 @@ if let Some(frame) = player.current_frame() { /* draw it */ }
 - **Music files too:** `.mp3`, `.aac`, `.flac`, `.wav`, `.ogg` and `.opus` play natively, with
   their tags and cover art (`Player::metadata()`).
 - **The OS's own decoders on Windows:** H.264, HEVC, VP9 and AV1 on the GPU, plus AAC, MP3,
-  AC-3, E-AC-3 and ALAC, through Media Foundation. Nothing to install; Windows covers the
-  codec licences.
+  AC-3, E-AC-3 and ALAC through Media Foundation when installed. Enable `native-ac3` to
+  play Dolby Digital and Dolby Digital Plus on machines without those system decoders.
 - **Apple's decoders on macOS:** H.264 and HEVC (8- and 10-bit) on the GPU through
   VideoToolbox, plus AV1, VP9 and ProRes on Macs with hardware for them; ALAC, AC-3, E-AC-3 and
   xHE-AAC through AudioToolbox. Nothing to install (Apple Silicon, macOS 12 or later).
@@ -52,8 +52,8 @@ if let Some(frame) = player.current_frame() { /* draw it */ }
 - **NVIDIA GPUs on Linux:** H.264, HEVC, VP8, VP9 and AV1 (8- and 10-bit) decode on the GPU
   through NVDEC, scaled to your display size on the GPU. Loaded from the driver at runtime:
   nothing to install or build.
-- **Everything else through the user's ffmpeg, if they have one:** found at runtime and run as
-  a separate program, so nothing is linked and ffmpeg's licence never touches your app.
+- **AC-3 and E-AC-3 in Rust** via oxideav-ac3. The Dawnsight fork leaves the separate
+  `ffmpeg-cli` backend off by default.
 - **Files and the web:** local files, `file://`, and HTTP(S) streaming with `Range` seeking and
   automatic reconnects.
 - **HLS streaming, VOD and live:** `.m3u8` playlists with MPEG-TS, fragmented MP4 or packed-audio
@@ -480,10 +480,19 @@ stream's BT.601/BT.709 matrix and range.
 | AAC (LC, HE-AAC v1/v2) | ✅ rusty_aac | ✅ | | ✅ |
 | xHE-AAC (USAC) | | | ✅ | ✅ |
 | MP3 | ✅ rusty_mp3 | ✅ | | ✅ |
-| AC-3, E-AC-3 | | ✅ | ✅ | ✅ |
+| AC-3, E-AC-3 | Optional `native-ac3` | When installed | ✅ | ✅ |
 | ALAC | | ✅ | ✅ | ✅ |
 
-Audio is resampled to the output device's rate and mixed to its channel layout.
+At open, the player tries default audio tracks first, then the remaining tracks in container
+order. If a decoder fails to open, the player emits a warning and tries the next track.
+`selected_audio_track()` returns the active stream ID. Explicit `set_audio_track(id)` calls
+keep the current track if the requested decoder cannot open. Audio is resampled to the output
+device's rate and mixed to its channel layout. Three consecutive decode errors trigger a
+switch to the next untried backend for the same track. Playback continues from the next
+packet, so the failed packets may leave a short gap. A seek keeps the working backend.
+If the system invalidates the output stream, the player makes up to six attempts to
+reopen the default device with the existing PCM rate and channel count. If no compatible
+device is available, video continues on the system clock.
 
 If a file's audio can't be decoded, the video still plays and a `Warning` explains why. If its
 video can't be decoded, `Player::open` fails with `Error::UnsupportedCodec`, listing the backends
@@ -496,7 +505,7 @@ Each stream is offered to the backends in priority order; the first that claims 
 | Backend | Platforms | Claims |
 |---|---|---|
 | `media-foundation` | Windows | H.264/HEVC/audio whenever Windows has a decoder. VP9/AV1 only with a GPU decoder (Windows' software ones are no faster than ours). |
-| `videotoolbox` | macOS | H.264/HEVC always; AV1/VP9/ProRes only with a hardware decoder. Audio only where the pure-Rust decoders have none (ALAC, AC-3, E-AC-3, xHE-AAC). |
+| `videotoolbox` | macOS | H.264/HEVC always; AV1/VP9/ProRes only with a hardware decoder. Audio for ALAC, AC-3, E-AC-3 and xHE-AAC. |
 | `nvdec` | Linux, NVIDIA | Video the GPU decodes at the stream's size. VP8/VP9/AV1 only with `prefer_hardware` (otherwise after `native`). |
 | `vaapi` | Linux, AMD/Intel | H.264 (8-bit 4:2:0, frames), HEVC (Main, Main 10), AV1 (profile 0), VP9 (8- and 10-bit 4:2:0) and VP8 the GPU decodes, at sizes its driver takes. NVIDIA's VA-API driver is left to `nvdec`. |
 | `mediacodec` | Android | H.264/HEVC whenever the phone has a decoder. AV1 too (Android's software decoder is faster than ours on ARM). VP8/VP9 only with a hardware decoder. 4:2:0, at sizes it takes. |
@@ -515,7 +524,7 @@ Each stream is offered to the backends in priority order; the first that claims 
   control, build a `backend::Registry` and pass it as `PlayerConfig::registry`.
 - `player.stats().video_backend` tells you which one is decoding.
 
-ffmpeg is looked for in `PlayerConfig::ffmpeg.path`, then `$ALHAZEN_FFMPEG`, then `PATH`, and on
+When explicitly enabled, `ffmpeg-cli` looks in `PlayerConfig::ffmpeg.path`, then `$ALHAZEN_FFMPEG`, then `PATH`, and on
 macOS also Homebrew's and MacPorts' locations (Finder-launched apps don't get the shell's
 `PATH`). On Windows it runs inside a Job Object, so closing the player also kills the real
 ffmpeg behind a Chocolatey/Scoop shim.
@@ -528,7 +537,7 @@ ffmpeg behind a Chocolatey/Scoop shim.
 | `http` | ✅ | HTTP(S) sources (`ureq`, rustls). |
 | `hls` | ✅ | HTTP Live Streaming (needs `http` and `native`; adds the small RustCrypto `aes`/`cbc` crates). |
 | `audio-output` | ✅ | Sound through the default output device (`cpal`). Without it, audio is ignored and video runs on the system clock. |
-| `ffmpeg-cli` | ✅ | The runtime ffmpeg backend. Costs nothing when ffmpeg isn't installed. |
+| `ffmpeg-cli` | | Optional external ffmpeg backend. |
 | `media-foundation` | ✅ | Windows' decoders. Compiles to nothing on other platforms. |
 | `videotoolbox` | ✅ | Apple's decoders on macOS (VideoToolbox, AudioToolbox). Compiles to nothing on other platforms. |
 | `nvdec` | ✅ | NVIDIA GPU decoding on Linux (NVDEC), loaded from the driver at runtime. Compiles to nothing on other platforms. |
@@ -536,6 +545,7 @@ ffmpeg behind a Chocolatey/Scoop shim.
 | `native-h26x` | | AVC and HEVC software decoding (also enables `native`). |
 | `native-aac` | ✅ | AAC (LC, Main, LTP, HE-AAC v1/v2) through rusty_aac (pure Rust, Apache-2.0). |
 | `native-mp3` | ✅ | MP3 (MPEG-1/2/2.5 Layer III) through rusty_mp3 (pure Rust, Apache-2.0). |
+| `native-ac3` | ✅ | AC-3 and E-AC-3 through oxideav-ac3 (pure Rust, MIT). Enables `native`. |
 
 ## Configuration
 
@@ -580,7 +590,7 @@ point. Seeking passes through `Buffering`.
 
 ## Platform requirements
 
-- **Rust** 1.92+.
+- **Rust** 1.95+ for the Dawnsight fork.
 - **x86-64 with the `native` feature:** [`nasm`](https://www.nasm.us/) on `PATH`; rav1d assembles
   its fast AV1 code with it (`apt install nasm`, `brew install nasm`, `winget install NASM.NASM`).
 - **Linux with `audio-output`:** ALSA headers (`libasound2-dev` / `alsa-lib`).
@@ -650,8 +660,7 @@ The optional H.26x decoders use [rust_h264 0.6.1](https://github.com/roticv/rust
 The default build depends only on permissively licensed crates (MIT, Apache-2.0, BSD).
 AAC patents: AAC-LC's have largely expired; HE-AAC and Parametric Stereo patents may still apply in
 some countries, and rusty_aac's licence grants no patent rights. Apps with that concern can turn
-off `native-aac`. `ffmpeg-cli` links nothing: ffmpeg's licence applies to
-the ffmpeg program the user installed, not to your app; don't bundle an ffmpeg build without
-checking its licence and patent terms.
+off `native-aac`. The Dawnsight build does not invoke FFmpeg. Review the licensing of any
+separately enabled external backend before distribution.
 
 Part of [Alhazen](https://github.com/alhazen-rs).

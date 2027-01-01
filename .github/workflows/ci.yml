@@ -27,6 +27,8 @@ jobs:
           sudo apt-get install -y libasound2-dev pkg-config ffmpeg nasm
       - name: Validate native AVC and HEVC without platform decoders
         run: cargo test --locked --no-default-features --features native-h26x --lib --test native_h26x
+      - name: Validate AC-3 and E-AC-3 without platform decoders
+        run: cargo test --locked --no-default-features --features native-ac3,audio-output --lib --test native_ac3 --test audio_tracks --test audio --test late_audio
       # ffmpeg for the ffmpeg-cli backend tests (they print a note and pass without it).
       - name: ffmpeg (macOS)
         if: runner.os == 'macOS'

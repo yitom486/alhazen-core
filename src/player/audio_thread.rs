@@ -9,7 +9,8 @@ use crossbeam_channel::{Receiver, RecvTimeoutError};
 use super::pipeline::{AudioPipe, Msg, Reopen};
 use super::Shared;
 use crate::audio::{OutputShared, Resampler, TimeStretcher, push_frames, remix};
-use crate::decode::{AudioBuffer, AudioDecoder};
+use crate::backend::AudioChain;
+use crate::decode::AudioBuffer;
 use crate::demux::StreamInfo;
 
 const POLL: Duration = Duration::from_millis(50);
@@ -55,7 +56,7 @@ pub(super) fn align(expected: Duration, pts: Duration, frames: usize, rate: u32)
 }
 
 pub(super) struct AudioLoop {
-    decoder: Box<dyn AudioDecoder>,
+    chain: Box<AudioChain>,
     producer: rtrb::Producer<f32>,
     out: Arc<OutputShared>,
     resampler: Option<Resampler>,
@@ -83,7 +84,7 @@ pub(super) struct AudioLoop {
 impl AudioLoop {
     pub fn new(pipe: AudioPipe) -> Self {
         Self {
-            decoder: pipe.decoder,
+            chain: pipe.decoder,
             producer: pipe.producer,
             out: pipe.out,
             resampler: None,
@@ -125,10 +126,10 @@ impl AudioLoop {
             let keep_going = match msg {
                 Msg::Flush { generation, target, audio, .. } => {
                     if let Some(decoder) = audio {
-                        self.decoder = decoder;
+                        self.chain = decoder;
                         self.resampler = None;
                     } else {
-                        self.decoder.flush();
+                        self.chain.decoder.flush();
                     }
                     if let Some(r) = &mut self.resampler {
                         r.reset();
@@ -152,7 +153,7 @@ impl AudioLoop {
                     if p.generation != self.generation || p.generation < shared.generation.load(Ordering::SeqCst) {
                         true
                     } else {
-                        match self.decoder.send_packet(&p) {
+                        match self.chain.decoder.send_packet(&p) {
                             Ok(()) => self.drain(shared),
                             Err(e) => self.on_error(shared, &e.to_string()),
                         }
@@ -171,13 +172,14 @@ impl AudioLoop {
     /// The stream changes format: play out the old decoder's samples, then open one for the new
     /// format (the resampler follows a rate change by itself).
     fn on_reconfigure(&mut self, shared: &Shared, info: StreamInfo) -> bool {
-        self.decoder.send_eof();
+        self.chain.decoder.send_eof();
         if !self.drain(shared) {
             return false;
         }
-        match self.reopen.registry.open_audio_decoder(&info, self.reopen.order.as_deref()) {
+        match self.reopen.registry.open_audio_chain(&info, self.reopen.order.as_deref()) {
             Ok(decoder) => {
-                self.decoder = decoder;
+                self.chain = decoder;
+                self.errors = 0;
                 self.last_pts = None;
                 true
             }
@@ -192,6 +194,17 @@ impl AudioLoop {
         self.errors += 1;
         log::warn!("audio decode error ({}/{MAX_DECODE_ERRORS}): {why}", self.errors);
         if self.errors >= MAX_DECODE_ERRORS {
+            let previous = self.chain.name;
+            if self.chain.advance().is_ok() {
+                // Resume at the next packet. Keep the presentation timeline:
+                // align() pads any gap and never replays old samples.
+                self.errors = 0;
+                self.last_pts = None;
+                let _ = shared.events.send(super::PlayerEvent::Warning(format!(
+                    "audio decoder switched from {previous} to {} after decode errors: {why}", self.chain.name
+                )));
+                return true;
+            }
             shared.disable_audio(&format!("decode errors: {why}"));
             return false;
         }
@@ -200,7 +213,7 @@ impl AudioLoop {
 
     fn drain(&mut self, shared: &Shared) -> bool {
         loop {
-            match self.decoder.receive_samples() {
+            match self.chain.decoder.receive_samples() {
                 Ok(Some(buf)) => {
                     self.errors = 0;
                     if !self.play(shared, buf) {
@@ -339,7 +352,7 @@ impl AudioLoop {
     /// Waits until the device has played everything queued, then reports the stream finished.
     fn on_eof(&mut self, shared: &Shared) -> bool {
         crate::player::Diag::set(&shared.diag.audio, 4, self.expected);
-        self.decoder.send_eof();
+        self.chain.decoder.send_eof();
         if !self.drain(shared) {
             return false;
         }

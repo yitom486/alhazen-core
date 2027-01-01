@@ -434,23 +434,91 @@ mod cpal_output {
         matches!(kind, DeviceNotAvailable | StreamInvalidated | HostUnavailable)
     }
 
+    // The callback owns the sole ring consumer. Return it only when the
+    // stream is dropped, keeping locks and channel traffic out of rendering.
+    struct Callback {
+        renderer: Option<Renderer>,
+        returned: mpsc::Sender<Renderer>,
+    }
+
+    impl Drop for Callback {
+        fn drop(&mut self) {
+            if let Some(renderer) = self.renderer.take() {
+                let _ = self.returned.send(renderer);
+            }
+        }
+    }
+
+    fn default_output() -> Result<(cpal::Device, cpal::SupportedStreamConfig)> {
+        let device = cpal::default_host()
+            .default_output_device()
+            .ok_or(Error::Unsupported("no audio output device"))?;
+        let supported = device.default_output_config()
+            .map_err(|e| Error::Decode(format!("audio output: config: {e}")))?;
+        Ok((device, supported))
+    }
+
     /// Opens the default device on a dedicated thread (cpal streams are not `Send` everywhere).
     pub(super) fn open(volume: Arc<Volume>) -> Result<OpenedOutput> {
         let (ready_tx, ready_rx) = mpsc::channel::<Result<(Arc<OutputShared>, Producer<f32>)>>();
         let (stop_tx, stop_rx) = mpsc::channel::<()>();
         let thread = thread::Builder::new().name("audio-output".into()).spawn(move || {
-            let stream = match build(volume) {
-                Ok((stream, shared, producer)) => {
-                    let _ = ready_tx.send(Ok((shared, producer)));
-                    stream
-                }
+            let (device, format) = match default_output() {
+                Ok(output) => output,
                 Err(e) => {
                     let _ = ready_tx.send(Err(e));
                     return;
                 }
             };
-            let _ = stop_rx.recv(); // until the guard is dropped
-            drop(stream);
+            let (shared, producer, renderer) = ring(format.sample_rate(), format.channels(), volume);
+            let (tx, rx) = mpsc::channel();
+            let callback = Callback { renderer: Some(renderer), returned: tx.clone() };
+            let lost = Arc::new(AtomicBool::new(false));
+            let mut stream = match build(device, format, &shared, callback, lost.clone()) {
+                Ok(stream) => stream,
+                Err(e) => {
+                    let _ = ready_tx.send(Err(e));
+                    return;
+                }
+            };
+            if ready_tx.send(Ok((shared.clone(), producer))).is_err() {
+                return;
+            }
+            // Some hosts reroute transparently. Only rebuild on a terminal
+            // stream error, giving the OS time to elect a new default.
+            let mut last_restart = None;
+            let mut attempts = 0;
+            'monitor: while let Err(mpsc::RecvTimeoutError::Timeout) = stop_rx.recv_timeout(Duration::from_millis(100)) {
+                if !lost.swap(false, Ordering::AcqRel) {
+                    continue;
+                }
+                drop(stream);
+                // A replacement can open successfully and immediately fail.
+                // Only replenish retries after a stable interval.
+                if last_restart.is_some_and(|at: Instant| at.elapsed() >= Duration::from_secs(5)) {
+                    attempts = 0;
+                }
+                while attempts < 6 {
+                    attempts += 1;
+                    if !matches!(stop_rx.recv_timeout(Duration::from_millis(150)), Err(mpsc::RecvTimeoutError::Timeout)) {
+                        return;
+                    }
+                    let Ok((device, format)) = default_output() else { continue };
+                    let Ok(renderer) = rx.try_recv() else { continue };
+                    let callback = Callback { renderer: Some(renderer), returned: tx.clone() };
+                    match build(device, format, &shared, callback, lost.clone()) {
+                        Ok(next) => {
+                            stream = next;
+                            last_restart = Some(Instant::now());
+                            log::info!("audio output restored");
+                            continue 'monitor;
+                        }
+                        Err(e) => log::debug!("audio output retry: {e}"),
+                    }
+                }
+                shared.failed.store(true, Ordering::Release);
+                return;
+            }
         })?;
         let (shared, producer) = ready_rx
             .recv()
@@ -462,19 +530,17 @@ mod cpal_output {
         })
     }
 
-    fn build(volume: Arc<Volume>) -> Result<(cpal::Stream, Arc<OutputShared>, Producer<f32>)> {
+    fn build(device: cpal::Device, supported: cpal::SupportedStreamConfig, shared: &OutputShared,
+             mut callback: Callback, lost: Arc<AtomicBool>) -> Result<cpal::Stream> {
         let err = |what: &str, e: &dyn std::fmt::Display| Error::Decode(format!("audio output: {what}: {e}"));
-        let device = cpal::default_host()
-            .default_output_device()
-            .ok_or(Error::Unsupported("no audio output device"))?;
-        let supported = device.default_output_config().map_err(|e| err("config", &e))?;
-        let config = supported.config();
-        let (shared, producer, mut renderer) = ring(config.sample_rate, config.channels, volume);
-        let failed = shared.clone();
+        // A replacement device must accept the existing ring's PCM format.
+        let mut config = supported.config();
+        config.sample_rate = shared.rate;
+        config.channels = shared.channels;
         let on_error = move |e: cpal::Error| {
             if is_fatal(e.kind()) {
                 log::warn!("audio output lost: {e}");
-                failed.failed.store(true, Ordering::Relaxed);
+                lost.store(true, Ordering::Release);
             } else {
                 log::debug!("audio output hiccup: {e}");
             }
@@ -497,7 +563,11 @@ mod cpal_output {
         let stream = match supported.sample_format() {
             cpal::SampleFormat::F32 => device.build_output_stream(
                 config,
-                move |data: &mut [f32], info| renderer.render_at(data, delay(info, data.len())),
+                move |data: &mut [f32], info| {
+                    if let Some(renderer) = callback.renderer.as_mut() {
+                        renderer.render_at(data, delay(info, data.len()));
+                    }
+                },
                 on_error,
                 None,
             ),
@@ -506,7 +576,9 @@ mod cpal_output {
                 device.build_output_stream(
                     config,
                     move |data: &mut [i16], info| {
-                        conv.render_into(&mut renderer, data, delay(info, data.len()), |s| (s * i16::MAX as f32) as i16)
+                        if let Some(renderer) = callback.renderer.as_mut() {
+                            conv.render_into(renderer, data, delay(info, data.len()), |s| (s * i16::MAX as f32) as i16);
+                        }
                     },
                     on_error,
                     None,
@@ -517,7 +589,9 @@ mod cpal_output {
                 device.build_output_stream(
                     config,
                     move |data: &mut [u16], info| {
-                        conv.render_into(&mut renderer, data, delay(info, data.len()), |s| ((s + 1.0) * 0.5 * u16::MAX as f32) as u16)
+                        if let Some(renderer) = callback.renderer.as_mut() {
+                            conv.render_into(renderer, data, delay(info, data.len()), |s| ((s + 1.0) * 0.5 * u16::MAX as f32) as u16);
+                        }
                     },
                     on_error,
                     None,
@@ -527,7 +601,23 @@ mod cpal_output {
         }
         .map_err(|e| err("stream", &e))?;
         stream.play().map_err(|e| err("play", &e))?;
-        Ok((stream, shared, producer))
+        Ok(stream)
+    }
+
+    #[test]
+    fn replacing_stream_preserves_queued_pcm_and_volume() {
+        let (shared, mut producer, renderer) = ring(48_000, 2, Arc::new(Volume::default()));
+        shared.paused.store(false, Ordering::Relaxed);
+        shared.volume.set(0.5);
+        let (returned, rx) = mpsc::channel();
+        let callback = Callback { renderer: Some(renderer), returned };
+        producer.push_entire_slice(&[0.5, -0.5]).unwrap();
+        drop(callback);
+        let mut resumed = rx.try_recv().unwrap();
+        let mut pcm = [0.0; 2];
+        resumed.render(&mut pcm);
+        assert_eq!(pcm, [0.25, -0.25]);
+        assert_eq!(shared.frames_played.load(Ordering::Acquire), 1);
     }
 }
 
@@ -674,6 +764,7 @@ mod tests {
     fn only_device_loss_errors_are_fatal() {
         use cpal::ErrorKind::*;
         assert!(!cpal_output::is_fatal(Xrun), "an underrun is recoverable");
+        assert!(!cpal_output::is_fatal(DeviceChanged), "the host already rerouted audio");
         assert!(cpal_output::is_fatal(DeviceNotAvailable));
         assert!(cpal_output::is_fatal(StreamInvalidated));
     }

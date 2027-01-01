@@ -135,6 +135,8 @@ fn codec_hint(codec: &demux::Codec) -> &'static str {
     match codec {
         demux::Codec::Aac => " (install ffmpeg, or enable alhazen-core's default `native-aac` feature)",
         demux::Codec::Mp3 => " (install ffmpeg, or enable alhazen-core's default `native-mp3` feature)",
+        #[cfg(not(feature = "native-ac3"))]
+        demux::Codec::Ac3 | demux::Codec::Eac3 => " (enable alhazen-core's `native-ac3` feature)",
         demux::Codec::H264 | demux::Codec::Hevc => " (install ffmpeg)",
         _ => "",
     }
@@ -162,7 +164,7 @@ const DROP_JOIN_TIMEOUT: Duration = Duration::from_millis(500);
 pub(crate) struct AudioSwitch {
     stream: u32,
     preroll: Duration,
-    decoder: Box<dyn crate::decode::AudioDecoder>,
+    decoder: Box<crate::backend::AudioChain>,
 }
 
 pub(crate) enum Command {
@@ -491,22 +493,36 @@ impl Player {
             None => None,
         };
 
-        // Audio: the default-flagged track, else the first one.
-        let audio_streams: Vec<&StreamInfo> = streams.iter().filter(|s| s.kind == StreamKind::Audio).collect();
-        let audio_stream = audio_streams.iter().find(|s| s.default).or(audio_streams.first()).map(|s| (*s).clone());
+        // Prefer default tracks, preserving container order within each group.
+        // Keep streams() unchanged: callers use its indices to switch tracks.
+        let mut audio_streams: Vec<_> = streams.iter().filter(|s| s.kind == StreamKind::Audio).collect();
+        audio_streams.sort_by_key(|s| !s.default);
+        let mut audio_stream = audio_streams.first().copied();
         let volume = Arc::new(Volume::default());
         let mut audio = None;
-        if let Some(a) = &audio_stream
-            && !matches!(config.audio_output, AudioOutputConfig::Disabled)
-        {
-            match registry.open_audio_decoder(a, order) {
-                Ok(decoder) => match open_output(&config.audio_output, volume.clone()) {
+        if !matches!(config.audio_output, AudioOutputConfig::Disabled) {
+            let mut first_error = None;
+            for a in audio_streams {
+                let decoder = match registry.open_audio_chain(a, order) {
+                    Ok(decoder) => decoder,
+                    Err(e) => {
+                        warn(format!("audio track {} not played: {e}{}", a.id, codec_hint(&a.codec)));
+                        first_error.get_or_insert(e);
+                        continue;
+                    }
+                };
+                audio_stream = Some(a);
+                // The output device is shared by all tracks. Only open it once.
+                match open_output(&config.audio_output, volume.clone()) {
                     Ok(Some(out)) => audio = Some((a.clone(), decoder, out)),
                     Ok(None) => {}
                     Err(e) => warn(format!("no audio output ({e}); playing without sound")),
-                },
-                Err(e) if video.is_some() => warn(format!("audio track {} not played: {e}{}", a.id, codec_hint(&a.codec))),
-                Err(e) => return Err(e),
+                }
+                first_error = None;
+                break;
+            }
+            if video.is_none() && let Some(e) = first_error {
+                return Err(e);
             }
         }
         if video.is_none() && audio.is_none() {
@@ -523,7 +539,7 @@ impl Player {
         };
         clock.pause();
         clock.set(Duration::ZERO);
-        let duration = video.as_ref().and_then(|v| v.duration).or(audio_stream.as_ref().and_then(|a| a.duration));
+        let duration = video.as_ref().and_then(|v| v.duration).or(audio_stream.and_then(|a| a.duration));
         let (cmd_tx, cmd_rx) = crossbeam_channel::unbounded();
         let shared = Arc::new(Shared {
             state: Mutex::new(PlayerState::Paused),
@@ -850,7 +866,7 @@ impl Player {
         if *selected == Some(id) {
             return Ok(());
         }
-        let decoder = self.reopen.registry.open_audio_decoder(info, self.reopen.order.as_deref())?;
+        let decoder = self.reopen.registry.open_audio_chain(info, self.reopen.order.as_deref())?;
         let change = AudioSwitch { stream: id, preroll: info.seek_preroll, decoder };
         if !self.shared.seek_where(|s| self.has_audio().then(|| s.clock.now()), Some(change)) {
             return Err(Error::Unsupported("audio switching unavailable"));

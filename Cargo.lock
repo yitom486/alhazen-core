@@ -43,6 +43,8 @@ dependencies = [
  "objc2-core-video",
  "objc2-video-toolbox",
  "opus-pure",
+ "oxideav-ac3",
+ "oxideav-core 0.3.0",
  "oxideav-prores",
  "oximedia-codec",
  "rav1d",
@@ -1602,10 +1604,30 @@ dependencies = [
 ]
 
 [[package]]
+name = "oxideav-ac3"
+version = "0.0.15"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "895a234778fe51f3cfc88ffb5587bafe2db6782502ceaec26cc7c1b674c0f2bf"
+dependencies = [
+ "oxideav-core 0.3.0",
+]
+
+[[package]]
 name = "oxideav-core"
 version = "0.1.37"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "d8de32b40e24dd0f22ec37a0cb723ad499c05b43aa391971b7621c9a1c96fb15"
+dependencies = [
+ "bytemuck",
+ "serde_json",
+ "thiserror 2.0.21",
+]
+
+[[package]]
+name = "oxideav-core"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "955674e1e16afb39cbc6332076392acbcad6769b9662340bb084d06cb3a4c3ab"
 dependencies = [
  "bytemuck",
  "serde_json",
@@ -1618,7 +1640,7 @@ version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "62324df6b4a40e1af30e6a885946b1b56d0e83aa3b6cb5706701de3fca042b09"
 dependencies = [
- "oxideav-core",
+ "oxideav-core 0.1.37",
 ]
 
 [[package]]

@@ -17,7 +17,8 @@ use super::{Command, PlayerEvent, Shared};
 use crate::audio::OutputShared;
 use crate::convert::{frame_to_bgra, to_8bit};
 use crate::frame::FrameFormat;
-use crate::decode::{AudioDecoder, DecodedFrame, VideoDecoder};
+use crate::backend::AudioChain;
+use crate::decode::{DecodedFrame, VideoDecoder};
 use crate::demux::{Demuxer, Packet, StreamInfo};
 use crate::frame::VideoFrame;
 use crate::{Error, Result};
@@ -35,7 +36,7 @@ const MAX_DECODE_ERRORS: u32 = 3;
 pub(super) enum Msg {
     Packet(Packet),
     /// A seek happened: drop decoder state; frames before `target` are decoded but not shown.
-    Flush { generation: u64, target: Duration, video_floor: Option<Duration>, audio: Option<Box<dyn AudioDecoder>> },
+    Flush { generation: u64, target: Duration, video_floor: Option<Duration>, audio: Option<Box<AudioChain>> },
     Eof { generation: u64 },
     /// The stream's format changes from the next packet on (an HLS variant switch): reopen the
     /// decoder for it.
@@ -74,7 +75,7 @@ pub(crate) struct Fallback {
 /// Everything the audio thread needs.
 pub(crate) struct AudioPipe {
     pub info: StreamInfo,
-    pub decoder: Box<dyn AudioDecoder>,
+    pub decoder: Box<AudioChain>,
     pub producer: rtrb::Producer<f32>,
     pub out: Arc<OutputShared>,
     pub reopen: Reopen,

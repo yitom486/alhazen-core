@@ -2,6 +2,8 @@
 
 #[cfg(feature = "native-aac")]
 mod aac;
+#[cfg(feature = "native-ac3")]
+mod ac3;
 mod audio;
 #[cfg(feature = "native-h26x")]
 pub(crate) mod h264;
@@ -45,6 +47,8 @@ use std::time::Duration;
 
 #[cfg(feature = "native-aac")]
 pub use aac::AacAudioDecoder;
+#[cfg(feature = "native-ac3")]
+pub use ac3::Ac3AudioDecoder;
 #[cfg(feature = "native-mp3")]
 pub use mp3::Mp3AudioDecoder;
 pub use audio::{AudioBuffer, AudioDecoder};

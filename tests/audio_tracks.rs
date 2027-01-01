@@ -5,7 +5,11 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use alhazen_core::audio::{AudioOutputConfig, NullOutput};
+use alhazen_core::backend::{Backend, Registry};
+use alhazen_core::decode::{AudioBuffer, AudioDecoder, VideoDecoder};
+use alhazen_core::demux::ContainerFormat;
 use alhazen_core::demux::{Codec, Demuxer, Packet, PcmFormat, StreamInfo, StreamKind};
+use alhazen_core::source::MediaSource;
 use alhazen_core::subtitle::{SubtitleCodec, SubtitleTrackInfo};
 use alhazen_core::{Player, PlayerConfig, PlayerState, Result};
 
@@ -13,6 +17,81 @@ struct StereoTracks {
     streams: Vec<StreamInfo>,
     subtitle: SubtitleTrackInfo,
     cursor: u64,
+}
+
+// A platform decoder can accept the stream metadata but reject its bitstream.
+struct BrokenAudio;
+
+impl Backend for BrokenAudio {
+    fn name(&self) -> &'static str {
+        "broken"
+    }
+    fn priority(&self) -> i32 {
+        100
+    }
+    fn supports_container(&self, _: ContainerFormat) -> bool {
+        false
+    }
+    fn open_demuxer(
+        &self,
+        _: ContainerFormat,
+        _: Box<dyn MediaSource>,
+    ) -> Result<Box<dyn Demuxer>> {
+        unreachable!()
+    }
+    fn supports_video(&self, _: &StreamInfo) -> bool {
+        false
+    }
+    fn open_video_decoder(
+        &self,
+        _: &StreamInfo,
+        _: usize,
+        _: alhazen_core::OutputPrefs,
+    ) -> Result<Box<dyn VideoDecoder>> {
+        unreachable!()
+    }
+    fn supports_audio(&self, _: &StreamInfo) -> bool {
+        true
+    }
+    fn open_audio_decoder(&self, _: &StreamInfo) -> Result<Box<dyn AudioDecoder>> {
+        Ok(Box::new(Self))
+    }
+}
+
+impl AudioDecoder for BrokenAudio {
+    fn send_packet(&mut self, _: &Packet) -> Result<()> {
+        Err(alhazen_core::Error::Decode("unsupported bitstream".into()))
+    }
+    fn receive_samples(&mut self) -> Result<Option<AudioBuffer>> {
+        Ok(None)
+    }
+    fn flush(&mut self) {}
+}
+
+#[test]
+fn decoder_failure_keeps_the_selected_track_and_recovers_once_per_selection() {
+    let mut registry = Registry::empty_with_native();
+    registry.register(Arc::new(BrokenAudio));
+    let out = NullOutput::new(48_000, 2);
+    let config = PlayerConfig {
+        registry: Some(Arc::new(registry)),
+        audio_output: AudioOutputConfig::Null(out.clone()),
+        packet_queue_len: 1,
+        ..Default::default()
+    };
+    let player = Player::open_with_demuxer(Box::new(StereoTracks::new()), true, config).unwrap();
+    player.play();
+    check_channel(&out, 1);
+    assert_eq!(player.selected_audio_track(), Some(7));
+    player.seek(Duration::from_secs(1));
+    check_channel(&out, 1);
+    player.set_audio_track(42).unwrap();
+    check_channel(&out, 0);
+    assert_eq!(player.selected_audio_track(), Some(42));
+    let switches = player.events().try_iter().filter(|event| matches!(
+        event, alhazen_core::PlayerEvent::Warning(msg) if msg.contains("from broken to native")
+    )).count();
+    assert_eq!(switches, 2);
 }
 
 impl StereoTracks {
@@ -139,6 +218,53 @@ fn mixed_stream_indices_resolve_subtitles_without_consuming_audio() {
     assert_eq!(source.next_packet().unwrap().unwrap().stream, 42);
     let packet = source.next_packet_for(7).unwrap().unwrap().packet;
     assert_eq!((packet.stream, packet.pts), (7, Duration::ZERO));
+}
+
+#[test]
+fn unsupported_default_falls_back_to_playable_audio_and_allows_switching() {
+    let mut source = StereoTracks::new();
+    source.streams[2].default = false;
+    source.streams[3].default = true;
+    source.streams[3].duration = Some(Duration::from_secs(8));
+    let out = NullOutput::new(48_000, 2);
+    let config = PlayerConfig {
+        audio_output: AudioOutputConfig::Null(out.clone()),
+        ..Default::default()
+    };
+    let player = Player::open_with_demuxer(Box::new(source), true, config).unwrap();
+    assert_eq!(player.duration(), Some(Duration::from_secs(5)));
+    assert_eq!(player.selected_audio_track(), Some(42));
+    player.play();
+    check_channel(&out, 0);
+    assert!(player.set_audio_track(90).is_err());
+    assert_eq!(player.selected_audio_track(), Some(42));
+    player.set_audio_track(7).unwrap();
+    check_channel(&out, 1);
+}
+
+#[test]
+fn video_prefers_another_default_without_reordering_the_streams() {
+    let mut source = StereoTracks::new();
+    source.streams[3].default = true;
+    source.streams.swap(1, 3);
+    source
+        .streams
+        .push(StreamInfo::new(55, StreamKind::Video, Codec::Vp9));
+    let config = PlayerConfig {
+        registry: Some(Arc::new(
+            alhazen_core::backend::Registry::empty_with_native(),
+        )),
+        audio_output: AudioOutputConfig::Null(NullOutput::new(48_000, 2)),
+        ..Default::default()
+    };
+    let player = Player::open_with_demuxer(Box::new(source), true, config).unwrap();
+    assert!(player.has_video() && player.has_audio());
+    assert_eq!(player.selected_audio_track(), Some(7));
+    assert_eq!(player.streams()[0].id, 42);
+    assert_eq!(player.streams()[1].id, 90);
+    assert!(player.events().try_iter().any(|event| matches!(
+        event, alhazen_core::PlayerEvent::Warning(msg) if msg.contains("audio track 90")
+    )));
 }
 
 #[test]

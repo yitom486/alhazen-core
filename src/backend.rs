@@ -27,6 +27,38 @@ pub trait Backend: Send + Sync {
     }
 }
 
+/// Playback keeps only the untried backends. An open decoder may still fail
+/// when it encounters the first packets of a particular bitstream.
+pub(crate) struct AudioChain {
+    pub decoder: Box<dyn AudioDecoder>,
+    pub name: &'static str,
+    stream: StreamInfo,
+    remaining: std::vec::IntoIter<Arc<dyn Backend>>,
+}
+
+impl AudioChain {
+    fn open_next(stream: &StreamInfo, remaining: &mut std::vec::IntoIter<Arc<dyn Backend>>) -> Result<(&'static str, Box<dyn AudioDecoder>)> {
+        let mut tried = Vec::new();
+        let mut last_err = None;
+        for b in remaining.filter(|b| b.supports_audio(stream)) {
+            tried.push(b.name());
+            match b.open_audio_decoder(stream) {
+                Ok(d) => return Ok((b.name(), d)),
+                Err(e) => {
+                    log::warn!("backend {} failed to open {} decoder: {e}", b.name(), stream.codec);
+                    last_err = Some(e);
+                }
+            }
+        }
+        Err(last_err.unwrap_or(Error::UnsupportedCodec { codec: stream.codec.to_string(), tried_backends: tried }))
+    }
+
+    pub fn advance(&mut self) -> Result<()> {
+        (self.name, self.decoder) = Self::open_next(&self.stream, &mut self.remaining)?;
+        Ok(())
+    }
+}
+
 #[derive(Clone, Default)]
 pub struct Registry {
     backends: Vec<Arc<dyn Backend>>,
@@ -186,20 +218,13 @@ impl Registry {
 
     /// Opens an audio decoder for `stream`, trying each capable backend in order.
     pub fn open_audio_decoder(&self, stream: &StreamInfo, order: Option<&[&'static str]>) -> Result<Box<dyn AudioDecoder>> {
-        let mut tried = Vec::new();
-        let mut last_err = None;
-        for b in self.ordered(order).into_iter().filter(|b| b.supports_audio(stream)) {
-            tried.push(b.name());
-            match b.open_audio_decoder(stream) {
-                Ok(d) => return Ok(d),
-                Err(e) => {
-                    log::warn!("backend {} failed to open {} decoder: {e}", b.name(), stream.codec);
-                    last_err = Some(e);
-                }
-            }
-        }
-        // A decoder that exists but refused this stream says more than "unsupported codec".
-        Err(last_err.unwrap_or(Error::UnsupportedCodec { codec: stream.codec.to_string(), tried_backends: tried }))
+        AudioChain::open_next(stream, &mut self.ordered(order).into_iter()).map(|(_, decoder)| decoder)
+    }
+
+    pub(crate) fn open_audio_chain(&self, stream: &StreamInfo, order: Option<&[&'static str]>) -> Result<Box<AudioChain>> {
+        let mut remaining = self.ordered(order).into_iter();
+        let (name, decoder) = AudioChain::open_next(stream, &mut remaining)?;
+        Ok(Box::new(AudioChain { decoder, name, stream: stream.clone(), remaining }))
     }
 
     /// Opens a video decoder for `stream`, trying each capable backend in order.
@@ -330,6 +355,7 @@ impl Backend for NativeBackend {
         matches!(stream.codec, Codec::Opus | Codec::Vorbis | Codec::Flac | Codec::Pcm(_))
             || (cfg!(feature = "native-aac") && stream.codec == Codec::Aac)
             || (cfg!(feature = "native-mp3") && stream.codec == Codec::Mp3)
+            || (cfg!(feature = "native-ac3") && matches!(stream.codec, Codec::Ac3 | Codec::Eac3))
     }
     fn open_audio_decoder(&self, stream: &StreamInfo) -> Result<Box<dyn AudioDecoder>> {
         use crate::demux::Codec;
@@ -342,6 +368,8 @@ impl Backend for NativeBackend {
             Codec::Aac => Box::new(crate::decode::AacAudioDecoder::new(stream)?),
             #[cfg(feature = "native-mp3")]
             Codec::Mp3 => Box::new(crate::decode::Mp3AudioDecoder::new(stream)?),
+            #[cfg(feature = "native-ac3")]
+            Codec::Ac3 | Codec::Eac3 => Box::new(crate::decode::Ac3AudioDecoder::new(stream)?),
             _ => return Err(Error::Unsupported("audio codec")),
         })
     }
